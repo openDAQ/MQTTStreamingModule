@@ -158,8 +158,8 @@ void MqttAsyncClient::setUsernamePasswrod(std::string username, std::string pass
     this->username = username;
     this->password = password;
 
-    connOpts.username = !username.empty() ? username.c_str() : NULL;
-    connOpts.password = !password.empty() ? password.c_str() : NULL;
+    connOpts.username = !this->username.empty() ? this->username.c_str() : NULL;
+    connOpts.password = !this->password.empty() ? this->password.c_str() : NULL;
 }
 
 MqttAsyncClient::CmdResultWithToken MqttAsyncClient::publish(const std::string& topic, void* data, size_t dataLen, int qos, bool retained)
