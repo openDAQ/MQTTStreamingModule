@@ -240,7 +240,7 @@ TEST_F(MqttDeviceTest, ParseConnectionStringHostname)
 
 TEST_F(MqttDeviceTest, ParseConnectionStringWithoutPort)
 {
-    // Port 0 means "not given"; onCreateDevice then falls back to the Port property.
+    // Port 0 means "not given"; onCreateAuthenticatedDevice then falls back to the Port property.
     const auto address = MqttStreamingModule::parseConnectionString("daq.mqtt://127.0.0.1");
     ASSERT_EQ(address.host, "127.0.0.1");
     ASSERT_EQ(address.port, 0);
