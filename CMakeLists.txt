@@ -95,6 +95,10 @@ add_subdirectory(external)
 add_subdirectory(shared)
 add_subdirectory(modules)
 
+if (${REPO_OPTION_PREFIX}_ENABLE_TESTS)
+    add_subdirectory(tests)
+endif()
+
 if (PROJECT_IS_TOP_LEVEL)
     include(cmake/Packing.cmake)
 endif()
