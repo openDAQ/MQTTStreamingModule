@@ -71,10 +71,25 @@ fi
 
 mkdir -p "$BROKER_DIR"
 rm -f "$BROKER_DIR/passwd" "$BROKER_DIR/mosquitto.log"
-# "-c" together with "-b" is not supported by Mosquitto 1.6 - create the file first
+# "-c" together with "-b" is not supported by Mosquitto 1.6 - create the file first, private, as Mosquitto 2 warns about
+# a world-readable password file
 touch "$BROKER_DIR/passwd"
-"$MOSQUITTO_PASSWD" -b "$BROKER_DIR/passwd" "$TEST_USERNAME" "$TEST_PASSWORD"
 chmod 600 "$BROKER_DIR/passwd"
+"$MOSQUITTO_PASSWD" -b "$BROKER_DIR/passwd" "$TEST_USERNAME" "$TEST_PASSWORD"
+
+# The AppArmor profile Ubuntu ships for /usr/sbin/mosquitto (from 26.04) confines the broker to /etc/mosquitto and
+# /var/{lib,log}/mosquitto - allow the work folder through the profile's local override and reload the profile
+APPARMOR_PROFILE=/etc/apparmor.d/mosquitto
+APPARMOR_LOCAL=/etc/apparmor.d/local/mosquitto
+if [ -f "$APPARMOR_PROFILE" ] && command -v apparmor_parser > /dev/null 2>&1; then
+    SUDO=""
+    [ "$(id -u)" = "0" ] || SUDO="sudo"
+    APPARMOR_RULE="file $BROKER_DIR/** rw,"
+    if ! grep -qsF "$APPARMOR_RULE" "$APPARMOR_LOCAL"; then
+        echo "$APPARMOR_RULE" | $SUDO tee -a "$APPARMOR_LOCAL" > /dev/null
+    fi
+    $SUDO apparmor_parser -r "$APPARMOR_PROFILE"
+fi
 
 cat > "$BROKER_DIR/mosquitto.conf" << EOF
 per_listener_settings true
