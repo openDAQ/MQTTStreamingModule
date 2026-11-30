@@ -77,7 +77,12 @@ public:
     CmdResultWithToken unsubscribe(const std::vector<std::string>& topics);
     CmdResultWithToken waitForCompletion(int token, unsigned long toutMs);
 
-    void setConnectedCb(std::function<void()> cb);
+    /// Called with the result of connecting: on every successful (re)connection, with the code MQTTASYNC_SUCCESS;
+    /// and once per `connect`, for its first failed attempt (the automatic reconnect then retries without
+    /// reporting), with the failure code - the MQTT 3.1.1 CONNACK return code when the broker rejected the connection,
+    /// otherwise a Paho client error code - and the failure message (empty when none).
+    void setConnectedCb(std::function<void(int, std::string)> cb);
+
     void setMessageArrivedCb(std::string topic, std::function<MsgArrivedCb_type> cb);
     void setMessageArrivedCb(std::vector<std::string> topics, std::function<MsgArrivedCb_type> cb);
     void setMessageArrivedCb(std::function<MsgArrivedCb_type> cb);
@@ -92,6 +97,12 @@ public:
     void setUsernamePasswrod(std::string username, std::string password);
     void setClientId(std::string clientId);
     MqttConnectionStatus isConnected() const;
+
+    // Whether a connect failure code is the broker rejecting the credentials: MQTT 3.1.1 CONNACK return codes 4 (bad user name or
+    // password) and 5 (not authorized).
+    static bool isAuthenticationRejected(int code);
+    // The meaning of a connect failure code: an MQTT 3.1.1 CONNACK return code (1-5) or a Paho client error code
+    static std::string connectFailureCodeToString(int code);
 
 private:
     std::string serverUrl;
@@ -108,7 +119,7 @@ private:
 
     std::recursive_mutex cbMtx;
 
-    std::function<void()> onConnectedCb;
+    std::function<void(int, std::string)> onConnectedCb;
     std::function<void(int, bool)> onSentCb;
     std::function<void(int, bool)> onUnsubscribeCb;
     std::function<void(bool)> onDisconnectCb;
