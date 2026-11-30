@@ -284,7 +284,7 @@ void MqttAsyncClient::onConnected(void* context, char* /*cause*/)
         clienttInst->pendingConnect = false;
         auto lock = clienttInst->getCbLock();
         if (clienttInst->onConnectedCb)
-            clienttInst->onConnectedCb();
+            clienttInst->onConnectedCb(MQTTASYNC_SUCCESS, "");
     }
 }
 
@@ -362,13 +362,19 @@ void MqttAsyncClient::onConnectSuccess(void* context, MQTTAsync_successData* /*d
     }
 }
 
-void MqttAsyncClient::onConnectFailure(void* context, MQTTAsync_failureData* /*data*/)
+void MqttAsyncClient::onConnectFailure(void* context, MQTTAsync_failureData* data)
 {
-    // TODO : check when this is called
     if (context != nullptr)
     {
         auto clienttInst = (MqttAsyncClient*)context;
         clienttInst->pendingConnect = false;
+        auto lock = clienttInst->getCbLock();
+        if (clienttInst->onConnectedCb)
+        {
+            const int code = data != nullptr ? data->code : MQTTASYNC_FAILURE;
+            const std::string message = (data != nullptr && data->message != nullptr) ? data->message : "";
+            clienttInst->onConnectedCb(code, message);
+        }
     }
 }
 
@@ -430,10 +436,38 @@ void MqttAsyncClient::onUnsubscribeFailure(void* context, MQTTAsync_failureData*
     }
 }
 
-void MqttAsyncClient::setConnectedCb(std::function<void()> cb)
+void MqttAsyncClient::setConnectedCb(std::function<void(int, std::string)> cb)
 {
     auto lock = getCbLock();
     onConnectedCb = cb;
+}
+
+std::string MqttAsyncClient::connectFailureCodeToString(int code)
+{
+    // MQTT 3.1.1 CONNACK return codes - Paho has no text for them (MQTTAsync_strerror gives "Unknown error code N")
+    switch (code)
+    {
+        case 1:
+            return "unacceptable protocol version";
+        case 2:
+            return "client identifier rejected";
+        case 3:
+            return "server unavailable";
+        case 4:
+            return "bad user name or password";
+        case 5:
+            return "not authorized";
+        default:
+            // Paho client error codes (MQTTASYNC_*)
+            return MQTTAsync_strerror(code);
+    }
+}
+
+bool MqttAsyncClient::isAuthenticationRejected(int code)
+{
+    constexpr int BadUserNameOrPassword = 4;
+    constexpr int NotAuthorized = 5;
+    return code == BadUserNameOrPassword || code == NotAuthorized;
 }
 
 void MqttAsyncClient::setMessageArrivedCb(std::string topic, std::function<MsgArrivedCb_type> cb)
