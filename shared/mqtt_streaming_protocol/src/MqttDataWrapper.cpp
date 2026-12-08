@@ -5,7 +5,11 @@
 #include <opendaq/packet_factory.h>
 #include <opendaq/sample_type_traits.h>
 #include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <limits>
 
 #include <mqtt_streaming_protocol/utils.h>
@@ -36,21 +40,6 @@ std::pair<mqtt::CmdResult, std::vector<T>> parseHomogeneousArray(const rapidjson
 }
 
 template <>
-std::pair<mqtt::CmdResult, std::vector<int64_t>> parseHomogeneousArray(const rapidjson::Value::ConstArray& arr)
-{
-    std::pair<mqtt::CmdResult, std::vector<int64_t>> result{{true, {}}, {}};
-    result.second = parseHomogeneousArrayInternal<int64_t>(
-        arr,
-        [](const auto& x) { return x.IsInt64() || x.IsUint64(); },
-        [](const auto& x) { return x.IsInt64() ? x.GetInt64() : static_cast<int64_t>(x.GetUint64()); });
-    if (result.second.empty())
-    {
-        result.first.addError("Mixed types in value array (expected integers). ");
-    }
-    return result;
-}
-
-template <>
 std::pair<mqtt::CmdResult, std::vector<uint64_t>> parseHomogeneousArray(const rapidjson::Value::ConstArray& arr)
 {
     std::pair<mqtt::CmdResult, std::vector<uint64_t>> result{{true, {}}, {}};
@@ -59,20 +48,6 @@ std::pair<mqtt::CmdResult, std::vector<uint64_t>> parseHomogeneousArray(const ra
     if (result.second.empty())
     {
         result.first.addError("Mixed types in value array (expected unsigned integers). ");
-    }
-    return result;
-}
-
-template <>
-std::pair<mqtt::CmdResult, std::vector<double>> parseHomogeneousArray(const rapidjson::Value::ConstArray& arr)
-{
-    std::pair<mqtt::CmdResult, std::vector<double>> result{{true, {}}, {}};
-    // Any JSON number is accepted here: an array which mixes integers and doubles is promoted to doubles
-    result.second =
-        parseHomogeneousArrayInternal<double>(arr, [](const auto& x) { return x.IsNumber(); }, [](const auto& x) { return x.GetDouble(); });
-    if (result.second.empty())
-    {
-        result.first.addError("Mixed types in value array (expected numbers). ");
     }
     return result;
 }
@@ -90,36 +65,155 @@ std::pair<mqtt::CmdResult, std::vector<std::string>> parseHomogeneousArray(const
     return result;
 }
 
-enum class ArrayValueType
-{
-    Integer,
-    Double,
-    String,
-    Unsupported
-};
+// 2^63 and 2^64 are exact doubles. A whole double in [-2^63, 2^63) fits into int64_t, one in [0, 2^64) into uint64_t.
+constexpr double int64Bound = 9223372036854775808.0;
+constexpr double uint64Bound = 18446744073709551616.0;
 
-// The type of an array is derived from all of its elements, not from the first one only: an array which
-// mixes integers and doubles is a valid double array, while any other mix is not supported.
-ArrayValueType detectArrayValueType(const rapidjson::Value::ConstArray& arr)
-{
-    bool allIntegers = true;
-    bool allNumbers = true;
-    bool allStrings = true;
+template <typename T>
+std::optional<T> readAs(const rapidjson::Value& node);
 
-    for (const auto& x : arr)
+template <>
+std::optional<double> readAs(const rapidjson::Value& node)
+{
+    if (node.IsNumber())
+        return node.GetDouble();
+    return std::nullopt;
+}
+
+// A number written with a fraction part, e.g. 22.0, is stored by rapidjson as a double
+template <>
+std::optional<int64_t> readAs(const rapidjson::Value& node)
+{
+    if (node.IsInt64())
+        return node.GetInt64();
+    if (node.IsDouble())
     {
-        allIntegers = allIntegers && (x.IsInt64() || x.IsUint64());
-        allNumbers = allNumbers && x.IsNumber();
-        allStrings = allStrings && x.IsString();
+        const double number = node.GetDouble();
+        if (std::trunc(number) == number && number >= -int64Bound && number < int64Bound)
+            return static_cast<int64_t>(number);
+    }
+    return std::nullopt;
+}
+
+template <>
+std::optional<uint64_t> readAs(const rapidjson::Value& node)
+{
+    if (node.IsUint64())
+        return node.GetUint64();
+    if (node.IsDouble())
+    {
+        const double number = node.GetDouble();
+        if (std::trunc(number) == number && number >= 0 && number < uint64Bound)
+            return static_cast<uint64_t>(number);
+    }
+    return std::nullopt;
+}
+
+template <>
+std::optional<std::string> readAs(const rapidjson::Value& node)
+{
+    if (node.IsString())
+        return std::string(node.GetString(), node.GetStringLength());
+    return std::nullopt;
+}
+
+std::string toJsonText(const rapidjson::Value& node)
+{
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    node.Accept(writer);
+    return std::string(buffer.GetString(), buffer.GetSize());
+}
+
+template <typename T>
+std::pair<mqtt::CmdResult, std::vector<T>>
+readValues(const rapidjson::Value& node, const std::string& fieldName, mqtt::MqttDataWrapper::ValueType type)
+{
+    const auto* typeName = mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(type)];
+    std::pair<mqtt::CmdResult, std::vector<T>> result{{true}, {}};
+
+    if (!node.IsArray())
+    {
+        if (auto value = readAs<T>(node))
+            result.second.push_back(std::move(*value));
+        else
+            result.first.addError(
+                fmt::format("'{}' holds {}, which is not a valid {} value. ", fieldName, toJsonText(node), typeName));
+        return result;
     }
 
-    if (allIntegers)
-        return ArrayValueType::Integer;
-    if (allNumbers)
-        return ArrayValueType::Double;
-    if (allStrings)
-        return ArrayValueType::String;
-    return ArrayValueType::Unsupported;
+    const auto arr = node.GetArray();
+    result.second.reserve(arr.Size());
+    for (rapidjson::SizeType i = 0; i < arr.Size(); ++i)
+    {
+        auto value = readAs<T>(arr[i]);
+        if (!value)
+        {
+            result.first.addError(
+                fmt::format("'{}[{}]' holds {}, which is not a valid {} value. ", fieldName, i, toJsonText(arr[i]), typeName));
+            result.second.clear();
+            return result;
+        }
+        result.second.push_back(std::move(*value));
+    }
+    return result;
+}
+
+std::pair<mqtt::CmdResult, mqtt::MqttDataWrapper::ValueVariant>
+readTypedValues(const rapidjson::Value& node, const std::string& fieldName, mqtt::MqttDataWrapper::ValueType type)
+{
+    using ValueType = mqtt::MqttDataWrapper::ValueType;
+    switch (type)
+    {
+        case ValueType::Float64:
+            return readValues<double>(node, fieldName, type);
+        case ValueType::Int64:
+            return readValues<int64_t>(node, fieldName, type);
+        case ValueType::UInt64:
+            return readValues<uint64_t>(node, fieldName, type);
+        case ValueType::String:
+            return readValues<std::string>(node, fieldName, type);
+        case ValueType::Auto:
+        case ValueType::_count:
+            break;
+    }
+    return {mqtt::CmdResult(false, "Unsupported value type. "), {}};
+}
+
+// The type of an array is derived from all of its elements, not from the first one only: an array which mixes
+// integers and doubles is a double array, while any other mix is not supported. An integer above the Int64 range is
+// still an integer, so it fails to parse instead of turning into a double.
+std::optional<mqtt::MqttDataWrapper::ValueType> deduceValueType(const rapidjson::Value& node)
+{
+    using ValueType = mqtt::MqttDataWrapper::ValueType;
+    const auto typeOf = [](const rapidjson::Value& x) -> std::optional<ValueType>
+    {
+        if (x.IsInt64() || x.IsUint64())
+            return ValueType::Int64;
+        if (x.IsNumber())
+            return ValueType::Float64;
+        if (x.IsString())
+            return ValueType::String;
+        return std::nullopt;
+    };
+
+    if (!node.IsArray())
+        return typeOf(node);
+
+    std::optional<ValueType> arrayType;
+    for (const auto& x : node.GetArray())
+    {
+        const auto type = typeOf(x);
+        if (!type)
+            return std::nullopt;
+        if (!arrayType || arrayType == type)
+            arrayType = type;
+        else if (arrayType != ValueType::String && type != ValueType::String)
+            arrayType = ValueType::Float64;
+        else
+            return std::nullopt;
+    }
+    return arrayType;
 }
 
 bool isEscapeSequence(const std::string& dotPath, std::string::size_type pos, std::string::size_type end)
@@ -283,8 +377,17 @@ const rapidjson::Value* resolveJsonPath(const rapidjson::Value& root, const std:
 namespace mqtt
 {
 
+std::optional<MqttDataWrapper::ValueType> MqttDataWrapper::valueTypeFromName(const std::string& name)
+{
+    const auto it = std::find_if(ValueTypeNames.cbegin(), ValueTypeNames.cend(), [&name](const char* typeName) { return name == typeName; });
+    if (it == ValueTypeNames.cend())
+        return std::nullopt;
+    return static_cast<ValueType>(std::distance(ValueTypeNames.cbegin(), it));
+}
+
 MqttDataWrapper::MqttDataWrapper()
-    : domainSignalMode(DomainSignalMode::None)
+    : domainSignalMode(DomainSignalMode::None),
+      valueType(ValueType::Auto)
 {
 }
 
@@ -319,6 +422,11 @@ void MqttDataWrapper::setTimestampFieldName(std::string tsFieldName)
 void MqttDataWrapper::setDomainSignalMode(DomainSignalMode mode)
 {
     domainSignalMode = mode;
+}
+
+void MqttDataWrapper::setValueType(ValueType type)
+{
+    valueType = type;
 }
 
 bool MqttDataWrapper::parseJson(ExtractionContext& ctx, const std::string& json)
@@ -375,66 +483,27 @@ bool MqttDataWrapper::parseJsonFields(ExtractionContext& ctx)
 
 bool MqttDataWrapper::extractValue(ExtractionContext& ctx, const rapidjson::Value& node)
 {
-    const auto fillContext = [&ctx](mqtt::CmdResult& parsingStatus, auto&& out)
+    if (node.IsArray() && node.Empty())
     {
-        ctx.result.merge(parsingStatus);
-        ctx.valueExtracted = parsingStatus.success;
-        if (parsingStatus.success)
-            ctx.value = std::move(out);
-    };
-    if (node.IsArray())
-    {
-        const auto& arr = node.GetArray();
-        if (arr.Empty())
-        {
-            ctx.result.addError("Value field is an array but it is empty. ");
-        }
-        else
-        {
-            switch (detectArrayValueType(arr))
-            {
-                case ArrayValueType::Integer:
-                {
-                    auto [parsingStatus, out] = parseHomogeneousArray<int64_t>(arr);
-                    fillContext(parsingStatus, std::move(out));
-                    break;
-                }
-                case ArrayValueType::Double:
-                {
-                    auto [parsingStatus, out] = parseHomogeneousArray<double>(arr);
-                    fillContext(parsingStatus, std::move(out));
-                    break;
-                }
-                case ArrayValueType::String:
-                {
-                    auto [parsingStatus, out] = parseHomogeneousArray<std::string>(arr);
-                    fillContext(parsingStatus, std::move(out));
-                    break;
-                }
-                case ArrayValueType::Unsupported:
-                    ctx.result.addError(
-                        fmt::format("Unsupported or mixed value types for '{}' array. ", msgDescriptor.valueFieldName));
-                    break;
-            }
-        }
+        ctx.result.addError("Value field is an array but it is empty. ");
+        return false;
     }
-    else
+
+    const auto type = (valueType == ValueType::Auto) ? deduceValueType(node) : std::optional(valueType);
+    if (!type)
     {
-        ctx.valueExtracted = true;
-        if (node.IsInt64())
-            ctx.value = std::vector<int64_t>{node.GetInt64()};
-        else if (node.IsUint64())
-            ctx.value = std::vector<int64_t>{static_cast<int64_t>(node.GetUint64())};
-        else if (node.IsDouble())
-            ctx.value = std::vector<double>{node.GetDouble()};
-        else if (node.IsString())
-            ctx.value = std::vector<std::string>{std::string(node.GetString())};
+        if (node.IsArray())
+            ctx.result.addError(fmt::format("Unsupported or mixed value types for '{}' array. ", msgDescriptor.valueFieldName));
         else
-        {
             ctx.result.addError(fmt::format("Unsupported value type for '{}'. ", msgDescriptor.valueFieldName));
-            ctx.valueExtracted = false;
-        }
+        return false;
     }
+
+    auto [parsingStatus, out] = readTypedValues(node, msgDescriptor.valueFieldName, *type);
+    ctx.result.merge(parsingStatus);
+    ctx.valueExtracted = parsingStatus.success;
+    if (parsingStatus.success)
+        ctx.value = std::move(out);
     return ctx.valueExtracted;
 }
 

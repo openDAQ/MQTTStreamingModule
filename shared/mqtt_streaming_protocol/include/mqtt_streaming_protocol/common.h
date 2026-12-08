@@ -10,6 +10,7 @@ struct MqttMsgDescriptor
 {
     std::string valueFieldName; // Value
     std::string tsFieldName;    // Timestamp
+    std::string valueType;      // ValueType, empty if the key is absent
     daq::UnitPtr unit;
 };
 

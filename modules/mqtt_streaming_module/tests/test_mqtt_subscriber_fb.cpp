@@ -569,6 +569,51 @@ TEST_F(MqttSubscriberFbTest, JsonInitDomainModeDataTransfer)
     EXPECT_EQ(tsToReceive[0], tsToSend * 1'000'000ull);
 }
 
+TEST_F(MqttSubscriberFbTest, JsonInitValueType)
+{
+    using DVT = mqtt::MqttDataWrapper::ValueType;
+
+    auto config = MqttSubscriberFbImpl::CreateType().createDefaultConfig();
+    config.setPropertyValue(PROPERTY_NAME_SUB_JSON_CONFIG, String(VALID_JSON_VALUE_TYPES));
+    CreateSubFB(config);
+
+    auto nestedFbs = getNestedFbs();
+    ASSERT_EQ(nestedFbs.getCount(), 3u);
+
+    // The signal without the key comes after one with a value type and still gets Auto
+    const std::vector<std::pair<DVT, SampleType>> expected{{DVT::Float64, SampleType::Float64},
+                                                           {DVT::Auto, SampleType::Undefined},
+                                                           {DVT::UInt64, SampleType::UInt64}};
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        const auto& [valueType, sampleType] = expected[i];
+        EXPECT_EQ(static_cast<int>(nestedFbs[i].getPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE).asPtr<IInteger>()),
+                  static_cast<int>(valueType));
+        ASSERT_EQ(nestedFbs[i].getSignals().getCount(), 1u);
+        EXPECT_EQ(nestedFbs[i].getSignals()[0].getDescriptor().getSampleType(), sampleType);
+    }
+}
+
+TEST_F(MqttSubscriberFbTest, JsonInitWrongValueType)
+{
+    for (const auto& json : {INVALID_JSON_VALUE_TYPE_NAME, INVALID_JSON_VALUE_TYPE_NUMBER})
+    {
+        auto config = MqttSubscriberFbImpl::CreateType().createDefaultConfig();
+        config.setPropertyValue(PROPERTY_NAME_SUB_JSON_CONFIG, String(json));
+        CreateSubFB(config);
+
+        // The config is checked before any decoder is created
+        EXPECT_EQ(getNestedFbs().getCount(), 0u);
+
+        ComponentStatusContainerPtr statusContainer;
+        obj->getStatusContainer(&statusContainer);
+        EXPECT_EQ(statusContainer.getStatus("ComponentStatus").getValue().toStdString(), "Error");
+        const auto message = statusContainer.getStatusMessage("ComponentStatus").toStdString();
+        EXPECT_NE(message.find("Signal field 'ValueType' must be one of: Auto, Float64, Int64, UInt64, String"), std::string::npos)
+            << message;
+    }
+}
+
 TEST_F(MqttSubscriberFbTest, JsonInitFromFileWrongPath)
 {
     StartUp();

@@ -77,6 +77,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
                 "<signal_name>":{
                     "Value":"<field_name_in_JSON_MQTT_message_for_extracting_sample_value>",
                     "Timestamp":"<field_name_in_JSON_MQTT_message_for_extracting_sample_timestamp>",
+                    "ValueType":"<Auto|Float64|Int64|UInt64|String>",
                     "Unit":[
                         "<unit_symbol>",
                         "<unit_name>",      // is not used
@@ -90,7 +91,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
         ]
       }
       ```
-    The *’Timestamp’* and *’Unit’* fields may be omitted. The fields inside *’Unit’* may also be omitted. The `"Value"` and `"Timestamp"` fields support dot-separated paths for accessing nested JSON fields, e.g. `"data.temperature"` or `"info.ts"` (see section 4 for details). Example:
+    The *’Timestamp’*, *’ValueType’* and *’Unit’* fields may be omitted. The fields inside *’Unit’* may also be omitted. *’ValueType’* sets the *ValueType* property of the decoder (see section 4) by its name, e.g. `"ValueType": "Float64"`; without it the decoder uses *Auto*. Any other name makes the JSON configuration invalid. The `"Value"` and `"Timestamp"` fields support dot-separated paths for accessing nested JSON fields, e.g. `"data.temperature"` or `"info.ts"` (see section 4 for details). Example:
     ```json
     {
         "/mirip/UNet3AC2/sensor/data":[
@@ -106,7 +107,8 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
             {
                 "humidity":{
                     "Value":"humi",
-                    "Timestamp":"ts"
+                    "Timestamp":"ts",
+                    "ValueType":"Float64"
                 }
             },
             {
@@ -120,7 +122,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
         ]
     }
     ```
-      In this example, the *MQTT subscriber Function Block* creates 3 nested *MQTT JSON decoder Function Block*, subscribes to the *"/mirip/UNet3AC2/sensor/data"* topic, and extracts 3 signal samples from each message (one sample per *jsonDecoderMqttFb*). The *“temp”* signal is created with a domain signal because the *“Timestamp”* field is present. Each domain-signal sample is extracted from the *“ts”* field of the JSON MQTT message. The value of the *“ts”* field (the timestamp field) may be in **ISO8601** format or **Unix epoch time** in seconds, milliseconds, or microseconds. The value of the *“temp”* signal sample is extracted from the *“temp”* field of the JSON message. The unit of the values is “°C”.
+      In this example, the *MQTT subscriber Function Block* creates 3 nested *MQTT JSON decoder Function Block*, subscribes to the *"/mirip/UNet3AC2/sensor/data"* topic, and extracts 3 signal samples from each message (one sample per *jsonDecoderMqttFb*). The *“temp”* signal is created with a domain signal because the *“Timestamp”* field is present. Each domain-signal sample is extracted from the *“ts”* field of the JSON MQTT message. The value of the *“ts”* field (the timestamp field) may be in **ISO8601** format or **Unix epoch time** in seconds, milliseconds, or microseconds. The value of the *“temp”* signal sample is extracted from the *“temp”* field of the JSON message. The unit of the values is “°C”. The *“humidity”* signal has the `Float64` sample type whatever form its values take in the messages.
       Example of JSON MQTT message for this configuration:
       ```json
       {"ts":"2025-10-08 20:35:43", "bdn":"SanbonFishTank3", "temp":27.20,"humi":72.40, "tds_value":275.22, "fan_status":"off", "auto_mode":"on", "fan_comp":"26.3", "humi_comp":"55"}
@@ -132,11 +134,21 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
    - **Purpose**: To parse JSON string data to extract a value and a timestamp, and to send data and domain samples based on this data.
    - **Main properties**:
       - *ValueKey* (string) — Specifies the JSON field name (or dot-separated path for nested objects) from which value data will be extracted. Use `.` to access nested fields, e.g. `"data.temperature"` extracts the `temperature` field from inside the `data` object. This property is required. It should be contained in the incoming JSON messages. Otherwise, a parsing error will occur.
+      - *ValueType* (list) — Defines the sample type of the decoded signal. By default it is set to *Auto* (0), which takes the sample type from each message, so the sample type of the signal changes whenever the type of the values does (see *Supported value types*). The other choices fix the sample type: the signal gets it as soon as the decoder is created, and it does not change while the messages arrive. A message with a value which does not fit into the chosen type without loss fails to parse and produces no samples:
+
+        | ValueType | Accepted values | Rejected values |
+        |---|---|---|
+        | *Float64* (1) | any number | strings |
+        | *Int64* (2) | whole numbers from -2^63 to 2^63-1, also when written with a fraction part, e.g. `22.0` | fractions, numbers out of range, strings |
+        | *UInt64* (3) | whole numbers from 0 to 2^64-1, also when written with a fraction part, e.g. `22.0` | negative numbers, fractions, numbers out of range, strings |
+        | *String* (4) | strings | numbers |
+
+        In an array every element has to fit, otherwise the whole message is rejected. With *Float64* a whole number above 2^53 is rounded to the nearest `Float64` value. With *Int64* and *UInt64* a number written with a fraction part is read as a `Float64` value first, so a whole number above 2^53 written this way may lose precision, e.g. `9007199254740993.0` is decoded as `9007199254740992`. Switching the property to *Auto* keeps the current sample type of the signal until a message brings another one.
       - *DomainMode* (list) —  Defines how the timestamp of the decoded signal is generated. By default it is set to *None* (0), which means that the decoded signal doesn't have a timestamp. If set to *Extract from message* (1), the JSON decoder will try to extract the timestamp from the incoming JSON messages (see *DomainKey* property). If set to *System time* (2), the timestamp of the decoded signal is set to the system time when the JSON message is received.
       - *DomainKey* (string) — Specifies the JSON field name (or dot-separated path for nested objects) from which the timestamp will be extracted. Dot notation is supported, e.g. `"info.timestamp"` extracts `timestamp` from inside the `info` object. This property is optional. If it is set it should be contained in the incoming JSON messages. Otherwise, a parsing error will occur.
       - *Unit* (string) — Specifies the unit symbol for the decoded value. This property is optional.
 
-   - **Supported value types**: the field addressed by *ValueKey* may hold a single value (integer, floating-point number or string) or an array of values. An array produces several samples at once, so in the *Extract from message* domain mode the *DomainKey* field has to be an array of the same size. The sample type of the output signal follows the type found in the message, and it is updated if the type changes. An array which mixes integers and floating-point numbers is decoded as a floating-point (`Float64`) array; an array of integers only is decoded as an `Int64` array. Any other mix of types within one array (for example numbers and strings) causes a parsing error.
+   - **Supported value types**: the field addressed by *ValueKey* may hold a single value (integer, floating-point number or string) or an array of values. An array produces several samples at once, so in the *Extract from message* domain mode the *DomainKey* field has to be an array of the same size. With the *Auto* value type the sample type of the output signal follows the type found in the message, and it is updated if the type changes. An array which mixes integers and floating-point numbers is decoded as a floating-point (`Float64`) array; an array of integers only is decoded as an `Int64` array. An integer above the `Int64` range causes a parsing error, also as an element of an array of integers; set *ValueType* to *UInt64* or *Float64* to receive such values. An array which also holds a floating-point number is decoded as a `Float64` array as described above. Any other mix of types within one array (for example numbers and strings) causes a parsing error.
 
       Dot-notation paths support arbitrary nesting depth. For example, `"sensor.values.temperature"` traverses `sensor` → `values` → `temperature`.
       An element of an array is addressed by its index in square brackets: `"sensors[1].temperature"` takes the second element of the `sensors` array, and the indexes may be chained, e.g. `"matrix[1][0]"`. An index which is out of range, or an index applied to a field which is not an array, causes a parsing error.

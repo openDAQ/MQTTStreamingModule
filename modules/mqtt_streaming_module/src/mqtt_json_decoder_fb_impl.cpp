@@ -2,9 +2,33 @@
 #include <mqtt_streaming_module/helper.h>
 #include <mqtt_streaming_module/property_helper.h>
 #include <mqtt_streaming_module/mqtt_json_decoder_fb_impl.h>
+#include <opendaq/sample_type_traits.h>
 #include <chrono>
 
 BEGIN_NAMESPACE_OPENDAQ_MQTT_STREAMING_MODULE
+
+namespace
+{
+SampleType toSampleType(mqtt::MqttDataWrapper::ValueType type)
+{
+    using DVT = mqtt::MqttDataWrapper::ValueType;
+    switch (type)
+    {
+        case DVT::Float64:
+            return SampleTypeFromType<double>::SampleType;
+        case DVT::Int64:
+            return SampleTypeFromType<int64_t>::SampleType;
+        case DVT::UInt64:
+            return SampleTypeFromType<uint64_t>::SampleType;
+        case DVT::String:
+            return SampleTypeFromType<std::string>::SampleType;
+        case DVT::Auto:
+        case DVT::_count:
+            break;
+    }
+    return SampleType::Undefined;
+}
+} // namespace
 
 std::atomic<int> MqttJsonDecoderFbImpl::localIndex = 0;
 
@@ -28,6 +52,7 @@ MqttJsonDecoderFbImpl::MqttJsonDecoderFbImpl(const ContextPtr& ctx,
 FunctionBlockTypePtr MqttJsonDecoderFbImpl::CreateType()
 {
     using DSM = mqtt::MqttDataWrapper::DomainSignalMode;
+    using DVT = mqtt::MqttDataWrapper::ValueType;
     auto defaultConfig = PropertyObject();
     {
         auto builder =
@@ -37,6 +62,19 @@ FunctionBlockTypePtr MqttJsonDecoderFbImpl::CreateType()
                                 "element of an array, e.g. \"sensors[1].temperature\". A dot or a bracket which is a part of a "
                                 "field name has to be escaped with a backslash, e.g. \"data.a\\.b\". This property is required. "
                                 "It should be contained in the incoming JSON messages. Otherwise, a parsing error will occur.");
+        defaultConfig.addProperty(builder.build());
+    }
+
+    {
+        auto valueTypeNames = List<IString>();
+        for (const auto* name : mqtt::MqttDataWrapper::ValueTypeNames)
+            valueTypeNames.pushBack(String(name));
+
+        auto builder =
+            SelectionPropertyBuilder(PROPERTY_NAME_DEC_VALUE_TYPE, valueTypeNames, static_cast<int>(DVT::Auto))
+                .setDescription(
+                    "Defines the sample type of the decoded values. Auto takes it from each message (Int64, Float64 or String), so it "
+                    "may change. Any other choice fixes it: a value which does not fit into it without loss fails to parse.");
         defaultConfig.addProperty(builder.build());
     }
 
@@ -113,6 +151,7 @@ void MqttJsonDecoderFbImpl::readProperties()
 {
     using namespace property_helper;
     using DSM = mqtt::MqttDataWrapper::DomainSignalMode;
+    using DVT = mqtt::MqttDataWrapper::ValueType;
     auto lock = this->getRecursiveConfigLock();
     configValid = true;
     configMsg.clear();
@@ -121,6 +160,18 @@ void MqttJsonDecoderFbImpl::readProperties()
     {
         configMsg = fmt::format("\"{}\" property is empty!", PROPERTY_NAME_DEC_VALUE_NAME);
         configValid = false;
+    }
+
+    const auto tmpValueType = readProperty<int, IInteger>(objPtr, PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Auto));
+    if (tmpValueType < static_cast<int>(DVT::_count) && tmpValueType >= 0)
+    {
+        config.valueType = static_cast<DVT>(tmpValueType);
+    }
+    else
+    {
+        configMsg = fmt::format("Wrong value for the \"{}\" property!", PROPERTY_NAME_DEC_VALUE_TYPE);
+        configValid = false;
+        config.valueType = DVT::Auto;
     }
 
     config.tsFieldName = readProperty<std::string, IString>(objPtr, PROPERTY_NAME_DEC_TS_NAME, "");
@@ -151,6 +202,7 @@ void MqttJsonDecoderFbImpl::readProperties()
         config.tsFieldName = "";
     }
     jsonDataWorker.setValueFieldName(config.valueFieldName);
+    jsonDataWorker.setValueType(config.valueType);
     jsonDataWorker.setTimestampFieldName(config.tsFieldName);
     jsonDataWorker.setDomainSignalMode(config.tsMode);
     waitingData = configValid.load();
@@ -228,8 +280,7 @@ void MqttJsonDecoderFbImpl::createSignal()
     auto lock = this->getRecursiveConfigLock();
     LOG_I("Creating a signal...");
 
-    auto dataDescBdr =
-        daq::DataDescriptorBuilder().setSampleType(daq::SampleType::Undefined);
+    auto dataDescBdr = daq::DataDescriptorBuilder().setSampleType(toSampleType(config.valueType));
     if (config.unitSymbol != "")
         dataDescBdr.setUnit(Unit(config.unitSymbol));
 
@@ -251,9 +302,12 @@ void MqttJsonDecoderFbImpl::reconfigureSignal(const FbConfig& prevConfig)
         outputSignal.setName(config.valueFieldName);
     }
 
-    if (prevConfig.valueFieldName != config.valueFieldName || prevConfig.unitSymbol != config.unitSymbol)
+    // Switching to Auto keeps the current sample type: it stays valid until a message shows another one
+    const bool fixedValueTypeChanged =
+        prevConfig.valueType != config.valueType && config.valueType != mqtt::MqttDataWrapper::ValueType::Auto;
+    if (prevConfig.valueFieldName != config.valueFieldName || prevConfig.unitSymbol != config.unitSymbol || fixedValueTypeChanged)
     {
-        auto descBilder = DataDescriptorBuilderCopy(outputSignal.getDescriptor()).setSampleType(daq::SampleType::Undefined);
+        auto descBilder = DataDescriptorBuilderCopy(outputSignal.getDescriptor()).setSampleType(toSampleType(config.valueType));
         if (config.unitSymbol != "")
             descBilder.setUnit(Unit(config.unitSymbol));
         outputSignal.setDescriptor(descBilder.build());
