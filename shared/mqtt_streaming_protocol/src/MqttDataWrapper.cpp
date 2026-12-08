@@ -415,12 +415,14 @@ bool MqttDataWrapper::parseJsonFields(ExtractionContext& ctx)
         if (!msgDescriptor.valueFieldName.empty())
         {
             const auto* node = resolveJsonPath(ctx.jsonDocument, msgDescriptor.valueFieldName);
+            ctx.valueFound = node != nullptr;
             if (node)
                 extractValue(ctx, *node);
         }
         if (domainSignalMode == DomainSignalMode::ExtractFromMessage && !msgDescriptor.tsFieldName.empty())
         {
             const auto* node = resolveJsonPath(ctx.jsonDocument, msgDescriptor.tsFieldName);
+            ctx.tsFound = node != nullptr;
             if (node)
                 extractTimestamp(ctx, *node);
         }
@@ -499,23 +501,26 @@ bool MqttDataWrapper::validateExtractionResult(ExtractionContext& ctx)
     if (!ctx.jsonParsed)
         return false;
 
-    bool valueExtractionError = !ctx.valueExtracted;
-    bool tsExtractionError =
-        (domainSignalMode == DomainSignalMode::ExtractFromMessage && !msgDescriptor.tsFieldName.empty() && !ctx.tsExtracted);
-    bool alignmentError = false;
+    const bool tsRequired = domainSignalMode == DomainSignalMode::ExtractFromMessage && !msgDescriptor.tsFieldName.empty();
+    const bool valueMissing = !ctx.valueFound;
+    const bool tsMissing = tsRequired && !ctx.tsFound;
 
-    if (valueExtractionError || tsExtractionError)
+    if (valueMissing || tsMissing)
     {
         ctx.result.addError("Not all required fields are present in the JSON message. ");
-        if (valueExtractionError)
+        if (valueMissing)
             ctx.result.addError(fmt::format("Couldn't extract value field (\"{}\") from the JSON message. ", msgDescriptor.valueFieldName));
-        if (tsExtractionError)
+        if (tsMissing)
             ctx.result.addError(
                 fmt::format("Couldn't extract timestamp field (\"{}\") from the JSON message. ", msgDescriptor.tsFieldName));
     }
 
+    if (!ctx.valueExtracted || (tsRequired && !ctx.tsExtracted))
+        return true;
+
     auto getSize = [](const ValueVariant& v) { return std::visit([](const auto& vec) { return vec.size(); }, v); };
 
+    bool alignmentError = false;
     if (domainSignalMode == DomainSignalMode::ExtractFromMessage && ctx.tsExtracted && ctx.ts.size() != getSize(ctx.value))
     {
         ctx.result.addError("Timestamp and value array sizes do not match. ");
@@ -523,11 +528,11 @@ bool MqttDataWrapper::validateExtractionResult(ExtractionContext& ctx)
     }
     else if (domainSignalMode == DomainSignalMode::ExternalTimestamp && getSize(ctx.value) != 1)
     {
-        ctx.result.addError("External timestamp mode doesn't support arrays of values. ");
+        ctx.result.addError("System time mode doesn't support arrays of values. ");
         alignmentError = true;
     }
 
-    return (valueExtractionError || tsExtractionError || alignmentError);
+    return alignmentError;
 }
 
 bool MqttDataWrapper::buildPackets(ExtractionContext& ctx, const uint64_t externalTs)

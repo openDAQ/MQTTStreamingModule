@@ -91,6 +91,8 @@ private:
         std::vector<uint64_t> ts;
         std::vector<DataPackets> outputData;
         CmdResult result{true};
+        bool tsFound = false;
+        bool valueFound = false;
         bool tsExtracted = false;
         bool valueExtracted = false;
         bool jsonParsed = false;

@@ -518,12 +518,15 @@ public:
         return decoderObj;
     }
 
-    daq::FunctionBlockPtr CreateTypedDecoderFb(const std::string& topic, const std::string& valueF, DVT valueType)
+    daq::FunctionBlockPtr CreateTypedDecoderFb(
+        const std::string& topic, const std::string& valueF, DVT valueType, DDSM mode = DDSM::None, const std::string& tsF = "")
     {
         CreateJsonFb(topic);
         auto config = subMqttFb.getAvailableFunctionBlockTypes().get(JSON_DECODER_FB_NAME).createDefaultConfig();
         config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, valueF);
         config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(valueType));
+        config.setPropertyValue(PROPERTY_NAME_DEC_TS_MODE, static_cast<int>(mode));
+        config.setPropertyValue(PROPERTY_NAME_DEC_TS_NAME, tsF);
         decoderObj = subMqttFb.addFunctionBlock(JSON_DECODER_FB_NAME, config);
         return decoderObj;
     }
@@ -754,6 +757,24 @@ void PrintTo(const RejectedValue& param, std::ostream* os)
 }
 
 class MqttJsonFbRejectedValuePTest : public ::testing::TestWithParam<RejectedValue>, public MqttJsonDecoderFbHelper
+{
+};
+
+struct ParsingError
+{
+    DVT valueType;
+    DDSM mode;
+    std::string json;
+    std::string statusMessage;
+};
+
+void PrintTo(const ParsingError& param, std::ostream* os)
+{
+    *os << mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(param.valueType)] << " mode " << static_cast<int>(param.mode) << " "
+        << param.json;
+}
+
+class MqttJsonFbParsingErrorPTest : public ::testing::TestWithParam<ParsingError>, public MqttJsonDecoderFbHelper
 {
 };
 
@@ -1233,6 +1254,53 @@ INSTANTIATE_TEST_SUITE_P(
                       std::pair{R"({"value": 1, "ts": 1761567115.5})", "Timestamp value type is not supported"},
                       std::pair{R"({"value": 1, "ts": true})", "Timestamp value type is not supported"},
                       std::pair{R"({"value": [1], "ts": []})", "Timestamp field is an array but it is empty"}));
+
+TEST_P(MqttJsonFbParsingErrorPTest, StatusNamesOnlyTheActualProblem)
+{
+    const auto& param = GetParam();
+    const auto topic = buildTopicName();
+    const std::string tsF = param.mode == DDSM::ExtractFromMessage ? "ts" : "";
+    CreateTypedDecoderFb(topic, "value", param.valueType, param.mode, tsF);
+
+    sendMessage(topic, param.json);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+    EXPECT_EQ(decoderStatusMessage(), param.statusMessage);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Validation,
+    MqttJsonFbParsingErrorPTest,
+    ::testing::Values(
+        ParsingError{DVT::Int64,
+                     DDSM::ExternalTimestamp,
+                     R"({"value": 191.9})",
+                     "Parsing failed: 'value' holds 191.9, which is not a valid Int64 value. "},
+        ParsingError{DVT::Int64,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 2.5, "ts": 1761567115})",
+                     "Parsing failed: 'value' holds 2.5, which is not a valid Int64 value. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 1, "ts": -5})",
+                     "Parsing failed: 'ts' holds -5, which is not a valid UInt64 value. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExternalTimestamp,
+                     R"({"other": 1})",
+                     "Parsing failed: Not all required fields are present in the JSON message. Couldn't extract value field "
+                     "(\"value\") from the JSON message. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 1})",
+                     "Parsing failed: Not all required fields are present in the JSON message. Couldn't extract timestamp field "
+                     "(\"ts\") from the JSON message. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExternalTimestamp,
+                     R"({"value": [1, 2]})",
+                     "Parsing failed: System time mode doesn't support arrays of values. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": [1, 2], "ts": [1761567115]})",
+                     "Parsing failed: Timestamp and value array sizes do not match. "}));
 
 TEST_F(MqttJsonDecoderFbTest, FixedValueTypeKeepsTheDescriptorWhenWholeNumbersAndFractionsAlternate)
 {
