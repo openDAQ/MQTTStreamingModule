@@ -756,6 +756,12 @@ void PrintTo(const RejectedValue& param, std::ostream* os)
 class MqttJsonFbRejectedValuePTest : public ::testing::TestWithParam<RejectedValue>, public MqttJsonDecoderFbHelper
 {
 };
+
+// A message and the error it causes
+class MqttJsonFbRejectedTimestampPTest : public ::testing::TestWithParam<std::pair<std::string, std::string>>,
+                                         public MqttJsonDecoderFbHelper
+{
+};
 } // namespace daq::modules::mqtt_streaming_module
 
 TEST_F(MqttJsonDecoderFbTest, DefaultConfig)
@@ -1202,6 +1208,31 @@ INSTANTIATE_TEST_SUITE_P(AutoValueType,
                                            RejectedValue{DVT::Auto,
                                                          R"({"value": [-1, 9223372036854775808]})",
                                                          "'value[1]' holds 9223372036854775808, which is not a valid Int64 value"}));
+
+TEST_P(MqttJsonFbRejectedTimestampPTest, InvalidTimestampIsAParsingError)
+{
+    const auto& [json, error] = GetParam();
+    const auto topic = buildTopicName();
+    CreateDecoderFB(topic, "value", DDSM::ExtractFromMessage, "ts");
+    auto reader = daq::PacketReader(getSignals()[0]);
+
+    sendMessage(topic, json);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+
+    EXPECT_NE(decoderStatusMessage().find(error), std::string::npos) << decoderStatusMessage();
+    for (const auto& packet : readPackets(reader, 0))
+        EXPECT_NE(packet.getType(), PacketType::Data);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Timestamp,
+    MqttJsonFbRejectedTimestampPTest,
+    ::testing::Values(std::pair{R"({"value": 1, "ts": -5})", "'ts' holds -5, which is not a valid UInt64 value"},
+                      std::pair{R"({"value": [1, 2], "ts": [1761567115, -5]})", "'ts[1]' holds -5, which is not a valid UInt64 value"},
+                      std::pair{R"({"value": [1, 2], "ts": [1761567115, "2025-10-08 20:35:43"]})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": 1, "ts": 1761567115.5})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": 1, "ts": true})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": [1], "ts": []})", "Timestamp field is an array but it is empty"}));
 
 TEST_F(MqttJsonDecoderFbTest, FixedValueTypeKeepsTheDescriptorWhenWholeNumbersAndFractionsAlternate)
 {
