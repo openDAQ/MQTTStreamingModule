@@ -262,8 +262,7 @@ TEST_F(MqttStreamingProtocolTest, PublishingWithReceivingControl)
                               });
 
     Timer receiveTimer(successTimeout);
-    auto result = subscriber.instance->subscribe(msg.getTopic(), msg.getQos());
-    ASSERT_TRUE(result.success);
+    ASSERT_TRUE(subscriber.subscribe(msg.getTopic(), msg.getQos()));
     ASSERT_TRUE(publishMsg(msg));
 
     auto status = receivedFuture.wait_for(receiveTimer.remain());
