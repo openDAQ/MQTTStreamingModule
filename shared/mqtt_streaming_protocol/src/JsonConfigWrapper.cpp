@@ -1,4 +1,5 @@
 #include "mqtt_streaming_protocol/JsonConfigWrapper.h"
+#include "mqtt_streaming_protocol/MqttDataWrapper.h"
 
 #include <boost/algorithm/string.hpp>
 #include <coreobjects/unit_factory.h>
@@ -12,6 +13,17 @@
 
 namespace mqtt
 {
+
+namespace
+{
+std::string listValueTypeNames()
+{
+    std::string names;
+    for (const auto& [key, name] : MqttDataWrapper::ValueTypeNames)
+        names += (names.empty() ? "" : ", ") + name.toStdString();
+    return names;
+}
+} // namespace
 
 JsonConfigWrapper::JsonConfigWrapper(const std::string& config)
     : config(config)
@@ -39,6 +51,7 @@ std::vector<std::pair<std::string, MqttMsgDescriptor>> JsonConfigWrapper::extrac
             msgDescriptor.unit = extractSignalUnit(signalObj);
             msgDescriptor.valueFieldName = extractValueFieldName(signalObj);
             msgDescriptor.tsFieldName = extractTimestampFieldName(signalObj);
+            msgDescriptor.valueType = extractFieldName(signalObj, "ValueType");
             result.push_back(std::pair(std::move(SignalName), std::move(msgDescriptor)));
         }
     }
@@ -102,6 +115,13 @@ CmdResult JsonConfigWrapper::isJsonValid()
 
             if (signalBody.HasMember("Timestamp") && !signalBody["Timestamp"].IsString())
                 return CmdResult(false, "Signal field 'Timestamp' must be a string");
+
+            if (signalBody.HasMember("ValueType"))
+            {
+                const auto& valueType = signalBody["ValueType"];
+                if (!valueType.IsString() || !MqttDataWrapper::valueTypeFromName(valueType.GetString()).has_value())
+                    return CmdResult(false, "Signal field 'ValueType' must be one of: " + listValueTypeNames());
+            }
 
             if (signalBody.HasMember("Unit"))
             {

@@ -372,6 +372,11 @@ void MqttSubscriberFbImpl::setJsonConfig(const std::string config)
                     LOG_I("Creating a decoder FB for the signal \"{}\":", signalName);
                     fbConfig.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, descriptor.valueFieldName);
 
+                    if (const auto valueType = mqtt::MqttDataWrapper::valueTypeFromName(descriptor.valueType))
+                        fbConfig.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(*valueType));
+                    else
+                        fbConfig.clearPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE);
+
                     const auto tsMode = descriptor.tsFieldName.empty() ? DSM::None : DSM::ExtractFromMessage;
                     fbConfig.setPropertyValue(PROPERTY_NAME_DEC_TS_MODE, static_cast<int>(tsMode));
                     fbConfig.setPropertyValue(PROPERTY_NAME_DEC_TS_NAME, descriptor.tsFieldName);

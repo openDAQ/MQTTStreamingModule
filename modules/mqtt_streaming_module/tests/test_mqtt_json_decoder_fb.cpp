@@ -10,14 +10,18 @@
 #include <coreobjects/property_factory.h>
 #include <coreobjects/property_object_factory.h>
 #include <iomanip>
+#include <limits>
 #include <mqtt_streaming_module/constants.h>
+#include <opendaq/event_packet_params.h>
 #include <opendaq/reader_factory.h>
 #include <testutils/testutils.h>
 #include <thread>
+#include <variant>
 
 using namespace daq;
 using namespace daq::modules::mqtt_streaming_module;
 using DDSM = mqtt::MqttDataWrapper::DomainSignalMode;
+using DVT = mqtt::MqttDataWrapper::ValueType;
 
 namespace
 {
@@ -416,6 +420,60 @@ std::vector<T> read(PacketReaderPtr reader, const SignalPtr signal, int timeoutM
 
     return result;
 }
+
+// The timeout only matters when the condition never holds
+template <typename Condition>
+bool waitFor(Condition condition, std::chrono::milliseconds timeout = std::chrono::seconds(10))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!condition())
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Reads packets of any type until dataPacketCount data packets have arrived. With 0 it returns what is already queued.
+std::vector<PacketPtr> readPackets(const PacketReaderPtr& reader, size_t dataPacketCount)
+{
+    std::vector<PacketPtr> packets;
+    size_t dataPackets = 0;
+    waitFor(
+        [&]
+        {
+            while (!reader.getEmpty())
+            {
+                auto packet = reader.read();
+                if (packet.getType() == PacketType::Data)
+                    ++dataPackets;
+                packets.push_back(std::move(packet));
+            }
+            return dataPackets >= dataPacketCount;
+        });
+    return packets;
+}
+
+template <typename T>
+std::vector<T> valuesOf(const DataPacketPtr& packet)
+{
+    if constexpr (std::is_same_v<T, std::string>)
+    {
+        return {std::string(static_cast<const char*>(packet.getData()), packet.getDataSize())};
+    }
+    else
+    {
+        const auto* data = static_cast<const T*>(packet.getData());
+        return std::vector<T>(data, data + packet.getSampleCount());
+    }
+}
+
+SampleType sampleTypeOf(const PacketPtr& eventPacket)
+{
+    const auto parameters = eventPacket.asPtr<IEventPacket>().getParameters();
+    return parameters.get(event_packet_param::DATA_DESCRIPTOR).asPtr<IDataDescriptor>().getSampleType();
+}
 } // namespace
 
 namespace daq::modules::mqtt_streaming_module
@@ -454,10 +512,40 @@ public:
 
         config.setPropertyValue(PROPERTY_NAME_DEC_TS_MODE, static_cast<int>(mode));
         config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, valueF);
+        // The tests built on this helper check how the sample type follows the message
+        config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Auto));
         config.setPropertyValue(PROPERTY_NAME_DEC_TS_NAME, tsF);
         config.setPropertyValue(PROPERTY_NAME_DEC_UNIT, unitSymbol);
         decoderObj = subMqttFb.addFunctionBlock(typeId, config);
         return decoderObj;
+    }
+
+    daq::FunctionBlockPtr CreateTypedDecoderFb(
+        const std::string& topic, const std::string& valueF, DVT valueType, DDSM mode = DDSM::None, const std::string& tsF = "")
+    {
+        CreateJsonFb(topic);
+        auto config = subMqttFb.getAvailableFunctionBlockTypes().get(JSON_DECODER_FB_NAME).createDefaultConfig();
+        config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, valueF);
+        config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(valueType));
+        config.setPropertyValue(PROPERTY_NAME_DEC_TS_MODE, static_cast<int>(mode));
+        config.setPropertyValue(PROPERTY_NAME_DEC_TS_NAME, tsF);
+        decoderObj = subMqttFb.addFunctionBlock(JSON_DECODER_FB_NAME, config);
+        return decoderObj;
+    }
+
+    void sendMessage(const std::string& topic, const std::string& json)
+    {
+        onSignalsMessage({topic, std::vector<uint8_t>(json.begin(), json.end()), 1, 0});
+    }
+
+    std::string decoderStatusMessage()
+    {
+        return decoderObj.getStatusContainer().getStatusMessage("ComponentStatus").toStdString();
+    }
+
+    bool waitForDecoderStatusMessage(const std::string& part)
+    {
+        return waitFor([&] { return decoderStatusMessage().find(part) != std::string::npos; });
     }
 
     auto getSignals()
@@ -641,6 +729,62 @@ class MqttJsonFbUnitPTest : public ::testing::TestWithParam<std::pair<std::strin
                             public MqttJsonDecoderFbHelper
 {
 };
+
+struct AcceptedValue
+{
+    DVT valueType;
+    std::string json;
+    std::variant<std::vector<double>, std::vector<int64_t>, std::vector<uint64_t>, std::vector<std::string>> expected;
+};
+
+void PrintTo(const AcceptedValue& param, std::ostream* os)
+{
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " " << param.json;
+}
+
+class MqttJsonFbAcceptedValuePTest : public ::testing::TestWithParam<AcceptedValue>, public MqttJsonDecoderFbHelper
+{
+};
+
+struct RejectedValue
+{
+    DVT valueType;
+    std::string json;
+    std::string error;
+};
+
+void PrintTo(const RejectedValue& param, std::ostream* os)
+{
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " " << param.json;
+}
+
+class MqttJsonFbRejectedValuePTest : public ::testing::TestWithParam<RejectedValue>, public MqttJsonDecoderFbHelper
+{
+};
+
+struct ParsingError
+{
+    DVT valueType;
+    DDSM mode;
+    std::string json;
+    std::string statusMessage;
+};
+
+void PrintTo(const ParsingError& param, std::ostream* os)
+{
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " mode "
+        << static_cast<int>(param.mode) << " " << param.json;
+}
+
+class MqttJsonFbParsingErrorPTest : public ::testing::TestWithParam<ParsingError>, public MqttJsonDecoderFbHelper
+{
+};
+
+// A message and the error it causes
+class MqttJsonFbRejectedTimestampPTest : public ::testing::TestWithParam<std::pair<std::string, std::string>>,
+                                         public MqttJsonDecoderFbHelper
+{
+};
 } // namespace daq::modules::mqtt_streaming_module
 
 TEST_F(MqttJsonDecoderFbTest, DefaultConfig)
@@ -649,12 +793,30 @@ TEST_F(MqttJsonDecoderFbTest, DefaultConfig)
 
     ASSERT_TRUE(defaultConfig.assigned());
 
-    EXPECT_EQ(defaultConfig.getAllProperties().getCount(), 4u);
+    EXPECT_EQ(defaultConfig.getAllProperties().getCount(), 5u);
 
     ASSERT_TRUE(defaultConfig.hasProperty(PROPERTY_NAME_DEC_VALUE_NAME));
     ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_NAME).getValueType(), CoreType::ctString);
     EXPECT_EQ(defaultConfig.getPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME).asPtr<IString>().getLength(), 0u);
     EXPECT_TRUE(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_NAME).getVisible());
+
+    ASSERT_TRUE(defaultConfig.hasProperty(PROPERTY_NAME_DEC_VALUE_TYPE));
+    ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getValueType(), CoreType::ctInt);
+    EXPECT_EQ(defaultConfig.getPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE).asPtr<IInteger>(), static_cast<int>(DVT::Float64));
+    EXPECT_TRUE(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getVisible());
+    // Saved configurations store these keys
+    const DictPtr<IInteger, IString> valueTypes = defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getSelectionValues();
+    const std::vector<std::pair<int, std::string>> expectedValueTypes{{0, "Auto"},
+                                                                      {1, "Float64"},
+                                                                      {2, "Int64"},
+                                                                      {3, "UInt64"},
+                                                                      {4, "String"}};
+    ASSERT_EQ(valueTypes.getCount(), expectedValueTypes.size());
+    for (const auto& [key, name] : expectedValueTypes)
+    {
+        ASSERT_TRUE(valueTypes.hasKey(key)) << key;
+        EXPECT_EQ(valueTypes.get(key).toStdString(), name);
+    }
 
     ASSERT_TRUE(defaultConfig.hasProperty(PROPERTY_NAME_DEC_TS_MODE));
     ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_TS_MODE).getValueType(), CoreType::ctInt);
@@ -965,6 +1127,295 @@ TEST_F(MqttJsonDecoderFbTest, DataTransferMixedIncompatibleArray)
               Enumeration("ComponentStatusType", "Error", decoderObj.getContext().getTypeManager()));
     EXPECT_NE(decoderObj.getStatusContainer().getStatusMessage("ComponentStatus").toStdString().find("Unsupported or mixed value types"),
               std::string::npos);
+}
+
+TEST_P(MqttJsonFbAcceptedValuePTest, ValueIsDecodedAsTheValueType)
+{
+    const auto& param = GetParam();
+    const auto topic = buildTopicName();
+    CreateTypedDecoderFb(topic, "value", param.valueType);
+    auto reader = daq::PacketReader(getSignals()[0]);
+
+    std::visit(
+        [&](const auto& expected)
+        {
+            using T = typename std::decay_t<decltype(expected)>::value_type;
+            // Every string is sent in a packet of its own
+            const size_t expectedPackets = std::is_same_v<T, std::string> ? expected.size() : 1;
+
+            sendMessage(topic, param.json);
+            const auto packets = readPackets(reader, expectedPackets);
+            ASSERT_TRUE(waitForDecoderStatusMessage("Parsing succeeded")) << decoderStatusMessage();
+
+            std::vector<T> values;
+            for (const auto& packet : packets)
+            {
+                if (packet.getType() != PacketType::Data)
+                    continue;
+                const auto dataPacket = packet.asPtr<IDataPacket>();
+                EXPECT_EQ(dataPacket.getDataDescriptor().getSampleType(), SampleTypeFromType<T>::SampleType);
+                const auto packetValues = valuesOf<T>(dataPacket);
+                values.insert(values.end(), packetValues.begin(), packetValues.end());
+            }
+            EXPECT_EQ(values, expected);
+        },
+        param.expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ValueType,
+    MqttJsonFbAcceptedValuePTest,
+    ::testing::Values(
+        AcceptedValue{DVT::Float64, R"({"value": 21})", std::vector<double>{21.0}},
+        AcceptedValue{DVT::Float64, R"({"value": 21.5})", std::vector<double>{21.5}},
+        AcceptedValue{DVT::Float64, R"({"value": [1, 2.5, -3]})", std::vector<double>{1.0, 2.5, -3.0}},
+        AcceptedValue{DVT::Float64, R"({"value": 18446744073709551615})", std::vector<double>{18446744073709551615.0}},
+        AcceptedValue{DVT::Int64, R"({"value": 21})", std::vector<int64_t>{21}},
+        AcceptedValue{DVT::Int64, R"({"value": 22.0})", std::vector<int64_t>{22}},
+        AcceptedValue{DVT::Int64, R"({"value": [1, 2.0, -3]})", std::vector<int64_t>{1, 2, -3}},
+        AcceptedValue{DVT::Int64,
+                      R"({"value": [-9223372036854775808, 9223372036854775807]})",
+                      std::vector<int64_t>{std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()}},
+        AcceptedValue{DVT::UInt64, R"({"value": 18446744073709551615})", std::vector<uint64_t>{std::numeric_limits<uint64_t>::max()}},
+        AcceptedValue{DVT::UInt64, R"({"value": 22.0})", std::vector<uint64_t>{22}},
+        AcceptedValue{DVT::UInt64, R"({"value": [0, 1, 9223372036854775808]})", std::vector<uint64_t>{0, 1, 9223372036854775808ull}},
+        AcceptedValue{DVT::String, R"({"value": "abc"})", std::vector<std::string>{"abc"}},
+        AcceptedValue{DVT::String, R"({"value": ["a", "b"]})", std::vector<std::string>{"a", "b"}}));
+
+TEST_P(MqttJsonFbRejectedValuePTest, ValueWhichDoesNotFitIsAParsingError)
+{
+    const auto& param = GetParam();
+    const auto topic = buildTopicName();
+    CreateTypedDecoderFb(topic, "value", param.valueType);
+    auto reader = daq::PacketReader(getSignals()[0]);
+    const auto sampleType = getSignals()[0].getDescriptor().getSampleType();
+
+    sendMessage(topic, param.json);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+
+    EXPECT_EQ(decoderObj.getStatusContainer().getStatus("ComponentStatus"),
+              Enumeration("ComponentStatusType", "Error", decoderObj.getContext().getTypeManager()));
+    EXPECT_NE(decoderStatusMessage().find(param.error), std::string::npos) << decoderStatusMessage();
+    for (const auto& packet : readPackets(reader, 0))
+        EXPECT_NE(packet.getType(), PacketType::Data);
+    EXPECT_EQ(getSignals()[0].getDescriptor().getSampleType(), sampleType);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ValueType,
+    MqttJsonFbRejectedValuePTest,
+    ::testing::Values(
+        RejectedValue{DVT::Float64, R"({"value": "abc"})", R"('value' holds "abc", which is not a valid Float64 value)"},
+        RejectedValue{DVT::Float64, R"({"value": [1, "two"]})", R"('value[1]' holds "two", which is not a valid Float64 value)"},
+        RejectedValue{DVT::Float64, R"({"value": null})", "'value' holds null, which is not a valid Float64 value"},
+        RejectedValue{DVT::Int64, R"({"value": 2.5})", "'value' holds 2.5, which is not a valid Int64 value"},
+        RejectedValue{DVT::Int64, R"({"value": [1, 2.5, 3]})", "'value[1]' holds 2.5, which is not a valid Int64 value"},
+        RejectedValue{DVT::Int64, R"({"value": 9223372036854775808})", "'value' holds 9223372036854775808, which is not a valid Int64 value"},
+        RejectedValue{DVT::Int64, R"({"value": 9.3e18})", "which is not a valid Int64 value"},
+        RejectedValue{DVT::Int64, R"({"value": "21"})", R"('value' holds "21", which is not a valid Int64 value)"},
+        RejectedValue{DVT::UInt64, R"({"value": -1})", "'value' holds -1, which is not a valid UInt64 value"},
+        RejectedValue{DVT::UInt64, R"({"value": 2.5})", "'value' holds 2.5, which is not a valid UInt64 value"},
+        RejectedValue{DVT::UInt64, R"({"value": 2e19})", "which is not a valid UInt64 value"},
+        RejectedValue{DVT::String, R"({"value": 21})", "'value' holds 21, which is not a valid String value"},
+        RejectedValue{DVT::String, R"({"value": ["a", 1]})", "'value[1]' holds 1, which is not a valid String value"},
+        RejectedValue{DVT::String, R"({"value": []})", "Value field is an array but it is empty"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    AutoValueType,
+    MqttJsonFbAcceptedValuePTest,
+    ::testing::Values(
+        AcceptedValue{DVT::Auto, R"({"value": 9223372036854775807})", std::vector<int64_t>{std::numeric_limits<int64_t>::max()}},
+        AcceptedValue{DVT::Auto, R"({"value": [-1, 9223372036854775807]})", std::vector<int64_t>{-1, std::numeric_limits<int64_t>::max()}},
+        // A double makes it a double array, which any number fits into
+        AcceptedValue{DVT::Auto, R"({"value": [1.5, 9223372036854775808]})", std::vector<double>{1.5, 9223372036854775808.0}}));
+
+INSTANTIATE_TEST_SUITE_P(AutoValueType,
+                         MqttJsonFbRejectedValuePTest,
+                         ::testing::Values(RejectedValue{DVT::Auto,
+                                                         R"({"value": 18446744073709551615})",
+                                                         "'value' holds 18446744073709551615, which is not a valid Int64 value"},
+                                           RejectedValue{DVT::Auto,
+                                                         R"({"value": [1, 9223372036854775808]})",
+                                                         "'value[1]' holds 9223372036854775808, which is not a valid Int64 value"},
+                                           RejectedValue{DVT::Auto,
+                                                         R"({"value": [-1, 9223372036854775808]})",
+                                                         "'value[1]' holds 9223372036854775808, which is not a valid Int64 value"}));
+
+TEST_P(MqttJsonFbRejectedTimestampPTest, InvalidTimestampIsAParsingError)
+{
+    const auto& [json, error] = GetParam();
+    const auto topic = buildTopicName();
+    CreateDecoderFB(topic, "value", DDSM::ExtractFromMessage, "ts");
+    auto reader = daq::PacketReader(getSignals()[0]);
+
+    sendMessage(topic, json);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+
+    EXPECT_NE(decoderStatusMessage().find(error), std::string::npos) << decoderStatusMessage();
+    for (const auto& packet : readPackets(reader, 0))
+        EXPECT_NE(packet.getType(), PacketType::Data);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Timestamp,
+    MqttJsonFbRejectedTimestampPTest,
+    ::testing::Values(std::pair{R"({"value": 1, "ts": -5})", "'ts' holds -5, which is not a valid UInt64 value"},
+                      std::pair{R"({"value": [1, 2], "ts": [1761567115, -5]})", "'ts[1]' holds -5, which is not a valid UInt64 value"},
+                      std::pair{R"({"value": [1, 2], "ts": [1761567115, "2025-10-08 20:35:43"]})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": 1, "ts": 1761567115.5})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": 1, "ts": true})", "Timestamp value type is not supported"},
+                      std::pair{R"({"value": [1], "ts": []})", "Timestamp field is an array but it is empty"}));
+
+TEST_P(MqttJsonFbParsingErrorPTest, StatusNamesOnlyTheActualProblem)
+{
+    const auto& param = GetParam();
+    const auto topic = buildTopicName();
+    const std::string tsF = param.mode == DDSM::ExtractFromMessage ? "ts" : "";
+    CreateTypedDecoderFb(topic, "value", param.valueType, param.mode, tsF);
+
+    sendMessage(topic, param.json);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+    EXPECT_EQ(decoderStatusMessage(), param.statusMessage);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Validation,
+    MqttJsonFbParsingErrorPTest,
+    ::testing::Values(
+        ParsingError{DVT::Int64,
+                     DDSM::ExternalTimestamp,
+                     R"({"value": 191.9})",
+                     "Parsing failed: 'value' holds 191.9, which is not a valid Int64 value. "},
+        ParsingError{DVT::Int64,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 2.5, "ts": 1761567115})",
+                     "Parsing failed: 'value' holds 2.5, which is not a valid Int64 value. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 1, "ts": -5})",
+                     "Parsing failed: 'ts' holds -5, which is not a valid UInt64 value. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExternalTimestamp,
+                     R"({"other": 1})",
+                     "Parsing failed: Not all required fields are present in the JSON message. Couldn't extract value field "
+                     "(\"value\") from the JSON message. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": 1})",
+                     "Parsing failed: Not all required fields are present in the JSON message. Couldn't extract timestamp field "
+                     "(\"ts\") from the JSON message. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExternalTimestamp,
+                     R"({"value": [1, 2]})",
+                     "Parsing failed: System time mode doesn't support arrays of values. "},
+        ParsingError{DVT::Auto,
+                     DDSM::ExtractFromMessage,
+                     R"({"value": [1, 2], "ts": [1761567115]})",
+                     "Parsing failed: Timestamp and value array sizes do not match. "}));
+
+TEST_F(MqttJsonDecoderFbTest, FixedValueTypeKeepsTheDescriptorWhenWholeNumbersAndFractionsAlternate)
+{
+    const auto topic = buildTopicName();
+    CreateTypedDecoderFb(topic, "value", DVT::Float64);
+    auto reader = daq::PacketReader(getSignals()[0]);
+
+    for (const auto* json : {R"({"value": 21})", R"({"value": 21.5})", R"({"value": 22})"})
+        sendMessage(topic, json);
+    const auto packets = readPackets(reader, 3);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing succeeded")) << decoderStatusMessage();
+
+    // The event packet the reader starts with is the only one: the descriptor never changes
+    ASSERT_EQ(packets.size(), 4u);
+    ASSERT_EQ(packets[0].getType(), PacketType::Event);
+    EXPECT_EQ(sampleTypeOf(packets[0]), SampleType::Float64);
+
+    std::vector<double> values;
+    for (size_t i = 1; i < packets.size(); ++i)
+    {
+        ASSERT_EQ(packets[i].getType(), PacketType::Data);
+        values.push_back(valuesOf<double>(packets[i].asPtr<IDataPacket>())[0]);
+    }
+    EXPECT_EQ(values, (std::vector<double>{21.0, 21.5, 22.0}));
+}
+
+TEST_F(MqttJsonDecoderFbTest, DefaultValueTypeIsFloat64)
+{
+    const auto topic = buildTopicName();
+    CreateJsonFb(topic);
+    auto config = subMqttFb.getAvailableFunctionBlockTypes().get(JSON_DECODER_FB_NAME).createDefaultConfig();
+    config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, "value");
+    decoderObj = subMqttFb.addFunctionBlock(JSON_DECODER_FB_NAME, config);
+    EXPECT_EQ(getSignals()[0].getDescriptor().getSampleType(), SampleType::Float64);
+
+    auto reader = daq::PacketReader(getSignals()[0]);
+    sendMessage(topic, R"({"value": 21})");
+    const auto packets = readPackets(reader, 1);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing succeeded")) << decoderStatusMessage();
+
+    ASSERT_EQ(packets.size(), 2u);
+    ASSERT_EQ(packets[1].getType(), PacketType::Data);
+    EXPECT_EQ(valuesOf<double>(packets[1].asPtr<IDataPacket>()), std::vector<double>{21.0});
+}
+
+TEST_F(MqttJsonDecoderFbTest, FixedValueTypeSetsTheSampleTypeBeforeAnyMessage)
+{
+    const std::vector<std::pair<DVT, SampleType>> cases{{DVT::Auto, SampleType::Undefined},
+                                                        {DVT::Float64, SampleType::Float64},
+                                                        {DVT::Int64, SampleType::Int64},
+                                                        {DVT::UInt64, SampleType::UInt64},
+                                                        {DVT::String, SampleType::String}};
+    for (const auto& [valueType, sampleType] : cases)
+    {
+        CreateTypedDecoderFb(buildTopicName(), "value", valueType);
+        EXPECT_EQ(getSignals()[0].getDescriptor().getSampleType(), sampleType)
+            << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(valueType)).toStdString();
+    }
+}
+
+TEST_F(MqttJsonDecoderFbTest, ChangingTheValueTypeUpdatesTheSampleType)
+{
+    const auto topic = buildTopicName();
+    CreateTypedDecoderFb(topic, "value", DVT::Float64);
+    const auto signal = getSignals()[0];
+
+    decoderObj.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Int64));
+    EXPECT_EQ(signal.getDescriptor().getSampleType(), SampleType::Int64);
+
+    // Auto keeps the current sample type until a message shows another one
+    decoderObj.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Auto));
+    EXPECT_EQ(signal.getDescriptor().getSampleType(), SampleType::Int64);
+
+    decoderObj.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::UInt64));
+    EXPECT_EQ(signal.getDescriptor().getSampleType(), SampleType::UInt64);
+
+    decoderObj.setPropertyValue(PROPERTY_NAME_DEC_UNIT, "V");
+    EXPECT_EQ(signal.getDescriptor().getSampleType(), SampleType::UInt64);
+    EXPECT_EQ(signal.getDescriptor().getUnit().getSymbol().toStdString(), "V");
+
+    // The new value type applies to the messages as well
+    sendMessage(topic, R"({"value": -1})");
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+    EXPECT_NE(decoderStatusMessage().find("not a valid UInt64 value"), std::string::npos) << decoderStatusMessage();
+}
+
+TEST_F(MqttJsonDecoderFbTest, RejectedValueKeepsTheDescriptorForTheNextMessage)
+{
+    const auto topic = buildTopicName();
+    CreateTypedDecoderFb(topic, "value", DVT::Int64);
+    auto reader = daq::PacketReader(getSignals()[0]);
+
+    sendMessage(topic, R"({"value": 2.5})");
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing failed")) << decoderStatusMessage();
+
+    sendMessage(topic, R"({"value": 3})");
+    const auto packets = readPackets(reader, 1);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing succeeded")) << decoderStatusMessage();
+
+    ASSERT_EQ(packets.size(), 2u);
+    ASSERT_EQ(packets[0].getType(), PacketType::Event);
+    EXPECT_EQ(sampleTypeOf(packets[0]), SampleType::Int64);
+    ASSERT_EQ(packets[1].getType(), PacketType::Data);
+    EXPECT_EQ(valuesOf<int64_t>(packets[1].asPtr<IDataPacket>()), std::vector<int64_t>{3});
 }
 
 TEST_F(MqttJsonDecoderFbTest, DataTransferOneSignalDoubleArrayDomainString)

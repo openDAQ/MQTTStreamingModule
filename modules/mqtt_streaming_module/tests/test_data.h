@@ -202,6 +202,59 @@ inline const std::string INVALID_JSON_3 = R"json({
 }
 )json";
 
+inline const std::string VALID_JSON_VALUE_TYPES = R"json({
+    "test/topic/value_types": [
+        {
+            "temperature": {
+                "Value": "temp",
+                "ValueType": "Auto"
+            }
+        },
+        {
+            "humidity": {
+                "Value": "humi"
+            }
+        },
+        {
+            "counter": {
+                "Value": "cnt",
+                "ValueType": "UInt64"
+            }
+        }
+    ]
+}
+)json";
+
+inline const std::string INVALID_JSON_VALUE_TYPE_NAME = R"json({
+    "test/topic/value_types": [
+        {
+            "temperature": {
+                "Value": "temp",
+                "ValueType": "Float64"
+            }
+        },
+        {
+            "humidity": {
+                "Value": "humi",
+                "ValueType": "float"
+            }
+        }
+    ]
+}
+)json";
+
+inline const std::string INVALID_JSON_VALUE_TYPE_NUMBER = R"json({
+    "test/topic/value_types": [
+        {
+            "temperature": {
+                "Value": "temp",
+                "ValueType": 1
+            }
+        }
+    ]
+}
+)json";
+
 inline const std::string VALID_JSON_DATA_0 = R"json({
     "temp": <placeholder_value>, "ts": <placeholder_ts>
 }

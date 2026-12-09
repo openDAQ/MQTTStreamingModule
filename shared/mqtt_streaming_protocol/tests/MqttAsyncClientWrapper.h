@@ -58,7 +58,7 @@ public:
     std::future<bool> connectedFuture;
     std::atomic<bool> connectedDone{false};
 
-    int successTimeout = 5000;
+    int successTimeout = 10000;
     int failureTimeout = 3000;
     std::string clientId = "testMqttClientId";
 protected:

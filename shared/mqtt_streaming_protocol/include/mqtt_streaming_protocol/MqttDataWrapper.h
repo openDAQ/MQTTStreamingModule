@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <rapidjson/document.h>
 #include <string>
 #include <variant>
 #include <vector>
 
 #include "common.h"
+#include <coretypes/dictobject_factory.h>
 #include <opendaq/packet_factory.h>
 #include <opendaq/signal.h>
 #include <opendaq/signal_config_ptr.h>
@@ -37,7 +39,8 @@ using sample_type_t = typename container_traits<T>::value_type;
 class MqttDataWrapper final
 {
 public:
-    using ValueVariant = std::variant<std::vector<int64_t>, std::vector<double>, std::vector<std::string>>;
+    using ValueVariant =
+        std::variant<std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>, std::vector<std::string>>;
 
     enum class DomainSignalMode : int
     {
@@ -47,6 +50,22 @@ public:
         _count
     };
 
+    // Auto takes the sample type from each message. Any other value fixes the sample type: a value which does
+    // not fit into it without loss is a parsing error. Saved configurations store these numbers, so they must not change.
+    enum class ValueType : int
+    {
+        Auto = 0,
+        Float64 = 1,
+        Int64 = 2,
+        UInt64 = 3,
+        String = 4,
+        _count
+    };
+
+    static const daq::DictPtr<daq::IInteger, daq::IString> ValueTypeNames;
+
+    static std::optional<ValueType> valueTypeFromName(const std::string& name);
+
     MqttDataWrapper();
 
     void setOutputSignal(daq::SignalConfigPtr outputSignal);
@@ -54,6 +73,7 @@ public:
     void setValueFieldName(std::string valueFieldName);
     void setTimestampFieldName(std::string tsFieldName);
     void setDomainSignalMode(DomainSignalMode mode);
+    void setValueType(ValueType type);
 
 private:
     struct DataPackets
@@ -69,6 +89,8 @@ private:
         std::vector<uint64_t> ts;
         std::vector<DataPackets> outputData;
         CmdResult result{true};
+        bool tsFound = false;
+        bool valueFound = false;
         bool tsExtracted = false;
         bool valueExtracted = false;
         bool jsonParsed = false;
@@ -79,6 +101,7 @@ private:
     // used for description how to extract data from sample json
     MqttMsgDescriptor msgDescriptor;
     DomainSignalMode domainSignalMode;
+    ValueType valueType;
 
     std::pair<CmdResult, std::vector<DataPackets>> extractDataSamples(const std::string& json, const uint64_t externalTs);
     void sendDataSamples(const DataPackets& dataPackets);
