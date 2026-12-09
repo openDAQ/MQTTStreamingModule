@@ -19,8 +19,8 @@ namespace
 std::string listValueTypeNames()
 {
     std::string names;
-    for (const auto* name : MqttDataWrapper::ValueTypeNames)
-        names += (names.empty() ? "" : ", ") + std::string(name);
+    for (const auto& [key, name] : MqttDataWrapper::ValueTypeNames)
+        names += (names.empty() ? "" : ", ") + name.toStdString();
     return names;
 }
 } // namespace

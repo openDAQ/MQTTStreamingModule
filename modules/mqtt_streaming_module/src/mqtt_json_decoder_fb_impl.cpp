@@ -66,12 +66,10 @@ FunctionBlockTypePtr MqttJsonDecoderFbImpl::CreateType()
     }
 
     {
-        auto valueTypeNames = List<IString>();
-        for (const auto* name : mqtt::MqttDataWrapper::ValueTypeNames)
-            valueTypeNames.pushBack(String(name));
-
         auto builder =
-            SelectionPropertyBuilder(PROPERTY_NAME_DEC_VALUE_TYPE, valueTypeNames, static_cast<int>(DVT::Float64))
+            SparseSelectionPropertyBuilder(PROPERTY_NAME_DEC_VALUE_TYPE,
+                                           mqtt::MqttDataWrapper::ValueTypeNames,
+                                           static_cast<int>(DVT::Float64))
                 .setDescription(
                     "Defines the sample type of the decoded values. Auto takes it from each message (Int64, Float64 or String), so it "
                     "may change. Any other choice fixes it: a value which does not fit into it without loss fails to parse.");

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <rapidjson/document.h>
@@ -9,6 +8,7 @@
 #include <vector>
 
 #include "common.h"
+#include <coretypes/dictobject_factory.h>
 #include <opendaq/packet_factory.h>
 #include <opendaq/signal.h>
 #include <opendaq/signal_config_ptr.h>
@@ -51,20 +51,18 @@ public:
     };
 
     // Auto takes the sample type from each message. Any other value fixes the sample type: a value which does
-    // not fit into it without loss is a parsing error.
+    // not fit into it without loss is a parsing error. Saved configurations store these numbers, so they must not change.
     enum class ValueType : int
     {
         Auto = 0,
-        Float64,
-        Int64,
-        UInt64,
-        String,
+        Float64 = 1,
+        Int64 = 2,
+        UInt64 = 3,
+        String = 4,
         _count
     };
 
-    // Indexed by ValueType
-    static constexpr std::array<const char*, static_cast<size_t>(ValueType::_count)> ValueTypeNames{
-        "Auto", "Float64", "Int64", "UInt64", "String"};
+    static const daq::DictPtr<daq::IInteger, daq::IString> ValueTypeNames;
 
     static std::optional<ValueType> valueTypeFromName(const std::string& name);
 

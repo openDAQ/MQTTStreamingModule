@@ -17,6 +17,18 @@
 namespace
 {
 
+daq::DictPtr<daq::IInteger, daq::IString> createValueTypeNames()
+{
+    using ValueType = mqtt::MqttDataWrapper::ValueType;
+    auto names = daq::Dict<daq::IInteger, daq::IString>({{static_cast<int>(ValueType::Auto), "Auto"},
+                                                         {static_cast<int>(ValueType::Float64), "Float64"},
+                                                         {static_cast<int>(ValueType::Int64), "Int64"},
+                                                         {static_cast<int>(ValueType::UInt64), "UInt64"},
+                                                         {static_cast<int>(ValueType::String), "String"}});
+    names.freeze();
+    return names;
+}
+
 // 2^63 and 2^64 are exact doubles. A whole double in [-2^63, 2^63) fits into int64_t, one in [0, 2^64) into uint64_t.
 constexpr double int64Bound = 9223372036854775808.0;
 constexpr double uint64Bound = 18446744073709551616.0;
@@ -81,7 +93,7 @@ template <typename T>
 std::pair<mqtt::CmdResult, std::vector<T>>
 readValues(const rapidjson::Value& node, const std::string& fieldName, mqtt::MqttDataWrapper::ValueType type)
 {
-    const auto* typeName = mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(type)];
+    const auto typeName = [type] { return mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(type)).toStdString(); };
     std::pair<mqtt::CmdResult, std::vector<T>> result{{true}, {}};
 
     if (!node.IsArray())
@@ -89,8 +101,7 @@ readValues(const rapidjson::Value& node, const std::string& fieldName, mqtt::Mqt
         if (auto value = readAs<T>(node))
             result.second.push_back(std::move(*value));
         else
-            result.first.addError(
-                fmt::format("'{}' holds {}, which is not a valid {} value. ", fieldName, toJsonText(node), typeName));
+            result.first.addError(fmt::format("'{}' holds {}, which is not a valid {} value. ", fieldName, toJsonText(node), typeName()));
         return result;
     }
 
@@ -102,7 +113,7 @@ readValues(const rapidjson::Value& node, const std::string& fieldName, mqtt::Mqt
         if (!value)
         {
             result.first.addError(
-                fmt::format("'{}[{}]' holds {}, which is not a valid {} value. ", fieldName, i, toJsonText(arr[i]), typeName));
+                fmt::format("'{}[{}]' holds {}, which is not a valid {} value. ", fieldName, i, toJsonText(arr[i]), typeName()));
             result.second.clear();
             return result;
         }
@@ -329,12 +340,16 @@ const rapidjson::Value* resolveJsonPath(const rapidjson::Value& root, const std:
 namespace mqtt
 {
 
+const daq::DictPtr<daq::IInteger, daq::IString> MqttDataWrapper::ValueTypeNames = createValueTypeNames();
+
 std::optional<MqttDataWrapper::ValueType> MqttDataWrapper::valueTypeFromName(const std::string& name)
 {
-    const auto it = std::find_if(ValueTypeNames.cbegin(), ValueTypeNames.cend(), [&name](const char* typeName) { return name == typeName; });
-    if (it == ValueTypeNames.cend())
-        return std::nullopt;
-    return static_cast<ValueType>(std::distance(ValueTypeNames.cbegin(), it));
+    for (const auto& [key, typeName] : ValueTypeNames)
+    {
+        if (typeName.toStdString() == name)
+            return static_cast<ValueType>(static_cast<int>(key));
+    }
+    return std::nullopt;
 }
 
 MqttDataWrapper::MqttDataWrapper()

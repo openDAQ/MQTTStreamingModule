@@ -739,7 +739,7 @@ struct AcceptedValue
 
 void PrintTo(const AcceptedValue& param, std::ostream* os)
 {
-    *os << mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(param.valueType)] << " " << param.json;
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " " << param.json;
 }
 
 class MqttJsonFbAcceptedValuePTest : public ::testing::TestWithParam<AcceptedValue>, public MqttJsonDecoderFbHelper
@@ -755,7 +755,7 @@ struct RejectedValue
 
 void PrintTo(const RejectedValue& param, std::ostream* os)
 {
-    *os << mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(param.valueType)] << " " << param.json;
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " " << param.json;
 }
 
 class MqttJsonFbRejectedValuePTest : public ::testing::TestWithParam<RejectedValue>, public MqttJsonDecoderFbHelper
@@ -772,8 +772,8 @@ struct ParsingError
 
 void PrintTo(const ParsingError& param, std::ostream* os)
 {
-    *os << mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(param.valueType)] << " mode " << static_cast<int>(param.mode) << " "
-        << param.json;
+    *os << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(param.valueType)).toStdString() << " mode "
+        << static_cast<int>(param.mode) << " " << param.json;
 }
 
 class MqttJsonFbParsingErrorPTest : public ::testing::TestWithParam<ParsingError>, public MqttJsonDecoderFbHelper
@@ -804,10 +804,19 @@ TEST_F(MqttJsonDecoderFbTest, DefaultConfig)
     ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getValueType(), CoreType::ctInt);
     EXPECT_EQ(defaultConfig.getPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE).asPtr<IInteger>(), static_cast<int>(DVT::Float64));
     EXPECT_TRUE(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getVisible());
-    const ListPtr<IString> valueTypeNames = defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getSelectionValues();
-    ASSERT_EQ(valueTypeNames.getCount(), mqtt::MqttDataWrapper::ValueTypeNames.size());
-    for (size_t i = 0; i < valueTypeNames.getCount(); ++i)
-        EXPECT_EQ(valueTypeNames[i].toStdString(), mqtt::MqttDataWrapper::ValueTypeNames[i]);
+    // Saved configurations store these keys
+    const DictPtr<IInteger, IString> valueTypes = defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getSelectionValues();
+    const std::vector<std::pair<int, std::string>> expectedValueTypes{{0, "Auto"},
+                                                                      {1, "Float64"},
+                                                                      {2, "Int64"},
+                                                                      {3, "UInt64"},
+                                                                      {4, "String"}};
+    ASSERT_EQ(valueTypes.getCount(), expectedValueTypes.size());
+    for (const auto& [key, name] : expectedValueTypes)
+    {
+        ASSERT_TRUE(valueTypes.hasKey(key)) << key;
+        EXPECT_EQ(valueTypes.get(key).toStdString(), name);
+    }
 
     ASSERT_TRUE(defaultConfig.hasProperty(PROPERTY_NAME_DEC_TS_MODE));
     ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_TS_MODE).getValueType(), CoreType::ctInt);
@@ -1359,7 +1368,7 @@ TEST_F(MqttJsonDecoderFbTest, FixedValueTypeSetsTheSampleTypeBeforeAnyMessage)
     {
         CreateTypedDecoderFb(buildTopicName(), "value", valueType);
         EXPECT_EQ(getSignals()[0].getDescriptor().getSampleType(), sampleType)
-            << mqtt::MqttDataWrapper::ValueTypeNames[static_cast<size_t>(valueType)];
+            << mqtt::MqttDataWrapper::ValueTypeNames.get(static_cast<int>(valueType)).toStdString();
     }
 }
 
