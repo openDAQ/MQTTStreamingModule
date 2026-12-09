@@ -91,7 +91,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
         ]
       }
       ```
-    The *’Timestamp’*, *’ValueType’* and *’Unit’* fields may be omitted. The fields inside *’Unit’* may also be omitted. *’ValueType’* sets the *ValueType* property of the decoder (see section 4) by its name, e.g. `"ValueType": "Float64"`; without it the decoder uses *Auto*. Any other name makes the JSON configuration invalid. The `"Value"` and `"Timestamp"` fields support dot-separated paths for accessing nested JSON fields, e.g. `"data.temperature"` or `"info.ts"` (see section 4 for details). Example:
+    The *’Timestamp’*, *’ValueType’* and *’Unit’* fields may be omitted. The fields inside *’Unit’* may also be omitted. *’ValueType’* sets the *ValueType* property of the decoder (see section 4) by its name, e.g. `"ValueType": "Auto"`; without it the decoder uses the default *Float64*. Any other name makes the JSON configuration invalid. The `"Value"` and `"Timestamp"` fields support dot-separated paths for accessing nested JSON fields, e.g. `"data.temperature"` or `"info.ts"` (see section 4 for details). Example:
     ```json
     {
         "/mirip/UNet3AC2/sensor/data":[
@@ -108,7 +108,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
                 "humidity":{
                     "Value":"humi",
                     "Timestamp":"ts",
-                    "ValueType":"Float64"
+                    "ValueType":"Auto"
                 }
             },
             {
@@ -122,7 +122,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
         ]
     }
     ```
-      In this example, the *MQTT subscriber Function Block* creates 3 nested *MQTT JSON decoder Function Block*, subscribes to the *"/mirip/UNet3AC2/sensor/data"* topic, and extracts 3 signal samples from each message (one sample per *jsonDecoderMqttFb*). The *“temp”* signal is created with a domain signal because the *“Timestamp”* field is present. Each domain-signal sample is extracted from the *“ts”* field of the JSON MQTT message. The value of the *“ts”* field (the timestamp field) may be in **ISO8601** format or **Unix epoch time** in seconds, milliseconds, or microseconds. The value of the *“temp”* signal sample is extracted from the *“temp”* field of the JSON message. The unit of the values is “°C”. The *“humidity”* signal has the `Float64` sample type whatever form its values take in the messages.
+      In this example, the *MQTT subscriber Function Block* creates 3 nested *MQTT JSON decoder Function Block*, subscribes to the *"/mirip/UNet3AC2/sensor/data"* topic, and extracts 3 signal samples from each message (one sample per *jsonDecoderMqttFb*). The *“temp”* signal is created with a domain signal because the *“Timestamp”* field is present. Each domain-signal sample is extracted from the *“ts”* field of the JSON MQTT message. The value of the *“ts”* field (the timestamp field) may be in **ISO8601** format or **Unix epoch time** in seconds, milliseconds, or microseconds. The value of the *“temp”* signal sample is extracted from the *“temp”* field of the JSON message. The unit of the values is “°C”. The *“humidity”* signal takes its sample type from each message (*Auto*), the other signals have the default `Float64` sample type.
       Example of JSON MQTT message for this configuration:
       ```json
       {"ts":"2025-10-08 20:35:43", "bdn":"SanbonFishTank3", "temp":27.20,"humi":72.40, "tds_value":275.22, "fan_status":"off", "auto_mode":"on", "fan_comp":"26.3", "humi_comp":"55"}
@@ -134,7 +134,7 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
    - **Purpose**: To parse JSON string data to extract a value and a timestamp, and to send data and domain samples based on this data.
    - **Main properties**:
       - *ValueKey* (string) — Specifies the JSON field name (or dot-separated path for nested objects) from which value data will be extracted. Use `.` to access nested fields, e.g. `"data.temperature"` extracts the `temperature` field from inside the `data` object. This property is required. It should be contained in the incoming JSON messages. Otherwise, a parsing error will occur.
-      - *ValueType* (list) — Defines the sample type of the decoded signal. By default it is set to *Auto* (0), which takes the sample type from each message, so the sample type of the signal changes whenever the type of the values does (see *Supported value types*). The other choices fix the sample type: the signal gets it as soon as the decoder is created, and it does not change while the messages arrive. A message with a value which does not fit into the chosen type without loss fails to parse and produces no samples:
+      - *ValueType* (list) — Defines the sample type of the decoded signal. By default it is set to *Float64* (1). *Auto* (0) takes the sample type from each message, so the sample type of the signal changes whenever the type of the values does (see *Supported value types*). The other choices fix the sample type: the signal gets it as soon as the decoder is created, and it does not change while the messages arrive. A string field therefore needs *String* or *Auto*: with the default *Float64* its messages fail to parse. A message with a value which does not fit into the chosen type without loss fails to parse and produces no samples:
 
         | ValueType | Accepted values | Rejected values |
         |---|---|---|

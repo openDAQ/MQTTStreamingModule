@@ -207,7 +207,7 @@ inline const std::string VALID_JSON_VALUE_TYPES = R"json({
         {
             "temperature": {
                 "Value": "temp",
-                "ValueType": "Float64"
+                "ValueType": "Auto"
             }
         },
         {

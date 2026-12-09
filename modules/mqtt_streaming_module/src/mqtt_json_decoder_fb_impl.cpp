@@ -71,7 +71,7 @@ FunctionBlockTypePtr MqttJsonDecoderFbImpl::CreateType()
             valueTypeNames.pushBack(String(name));
 
         auto builder =
-            SelectionPropertyBuilder(PROPERTY_NAME_DEC_VALUE_TYPE, valueTypeNames, static_cast<int>(DVT::Auto))
+            SelectionPropertyBuilder(PROPERTY_NAME_DEC_VALUE_TYPE, valueTypeNames, static_cast<int>(DVT::Float64))
                 .setDescription(
                     "Defines the sample type of the decoded values. Auto takes it from each message (Int64, Float64 or String), so it "
                     "may change. Any other choice fixes it: a value which does not fit into it without loss fails to parse.");
@@ -162,7 +162,7 @@ void MqttJsonDecoderFbImpl::readProperties()
         configValid = false;
     }
 
-    const auto tmpValueType = readProperty<int, IInteger>(objPtr, PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Auto));
+    const auto tmpValueType = readProperty<int, IInteger>(objPtr, PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Float64));
     if (tmpValueType < static_cast<int>(DVT::_count) && tmpValueType >= 0)
     {
         config.valueType = static_cast<DVT>(tmpValueType);
@@ -171,7 +171,7 @@ void MqttJsonDecoderFbImpl::readProperties()
     {
         configMsg = fmt::format("Wrong value for the \"{}\" property!", PROPERTY_NAME_DEC_VALUE_TYPE);
         configValid = false;
-        config.valueType = DVT::Auto;
+        config.valueType = DVT::Float64;
     }
 
     config.tsFieldName = readProperty<std::string, IString>(objPtr, PROPERTY_NAME_DEC_TS_NAME, "");

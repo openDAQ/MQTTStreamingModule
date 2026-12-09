@@ -580,9 +580,9 @@ TEST_F(MqttSubscriberFbTest, JsonInitValueType)
     auto nestedFbs = getNestedFbs();
     ASSERT_EQ(nestedFbs.getCount(), 3u);
 
-    // The signal without the key comes after one with a value type and still gets Auto
-    const std::vector<std::pair<DVT, SampleType>> expected{{DVT::Float64, SampleType::Float64},
-                                                           {DVT::Auto, SampleType::Undefined},
+    // The signal without the key comes after one with another value type and still gets the default
+    const std::vector<std::pair<DVT, SampleType>> expected{{DVT::Auto, SampleType::Undefined},
+                                                           {DVT::Float64, SampleType::Float64},
                                                            {DVT::UInt64, SampleType::UInt64}};
     for (size_t i = 0; i < expected.size(); ++i)
     {

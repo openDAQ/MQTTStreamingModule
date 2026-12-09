@@ -512,6 +512,8 @@ public:
 
         config.setPropertyValue(PROPERTY_NAME_DEC_TS_MODE, static_cast<int>(mode));
         config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, valueF);
+        // The tests built on this helper check how the sample type follows the message
+        config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE, static_cast<int>(DVT::Auto));
         config.setPropertyValue(PROPERTY_NAME_DEC_TS_NAME, tsF);
         config.setPropertyValue(PROPERTY_NAME_DEC_UNIT, unitSymbol);
         decoderObj = subMqttFb.addFunctionBlock(typeId, config);
@@ -800,7 +802,7 @@ TEST_F(MqttJsonDecoderFbTest, DefaultConfig)
 
     ASSERT_TRUE(defaultConfig.hasProperty(PROPERTY_NAME_DEC_VALUE_TYPE));
     ASSERT_EQ(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getValueType(), CoreType::ctInt);
-    EXPECT_EQ(defaultConfig.getPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE).asPtr<IInteger>(), static_cast<int>(DVT::Auto));
+    EXPECT_EQ(defaultConfig.getPropertyValue(PROPERTY_NAME_DEC_VALUE_TYPE).asPtr<IInteger>(), static_cast<int>(DVT::Float64));
     EXPECT_TRUE(defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getVisible());
     const ListPtr<IString> valueTypeNames = defaultConfig.getProperty(PROPERTY_NAME_DEC_VALUE_TYPE).getSelectionValues();
     ASSERT_EQ(valueTypeNames.getCount(), mqtt::MqttDataWrapper::ValueTypeNames.size());
@@ -1325,6 +1327,25 @@ TEST_F(MqttJsonDecoderFbTest, FixedValueTypeKeepsTheDescriptorWhenWholeNumbersAn
         values.push_back(valuesOf<double>(packets[i].asPtr<IDataPacket>())[0]);
     }
     EXPECT_EQ(values, (std::vector<double>{21.0, 21.5, 22.0}));
+}
+
+TEST_F(MqttJsonDecoderFbTest, DefaultValueTypeIsFloat64)
+{
+    const auto topic = buildTopicName();
+    CreateJsonFb(topic);
+    auto config = subMqttFb.getAvailableFunctionBlockTypes().get(JSON_DECODER_FB_NAME).createDefaultConfig();
+    config.setPropertyValue(PROPERTY_NAME_DEC_VALUE_NAME, "value");
+    decoderObj = subMqttFb.addFunctionBlock(JSON_DECODER_FB_NAME, config);
+    EXPECT_EQ(getSignals()[0].getDescriptor().getSampleType(), SampleType::Float64);
+
+    auto reader = daq::PacketReader(getSignals()[0]);
+    sendMessage(topic, R"({"value": 21})");
+    const auto packets = readPackets(reader, 1);
+    ASSERT_TRUE(waitForDecoderStatusMessage("Parsing succeeded")) << decoderStatusMessage();
+
+    ASSERT_EQ(packets.size(), 2u);
+    ASSERT_EQ(packets[1].getType(), PacketType::Data);
+    EXPECT_EQ(valuesOf<double>(packets[1].asPtr<IDataPacket>()), std::vector<double>{21.0});
 }
 
 TEST_F(MqttJsonDecoderFbTest, FixedValueTypeSetsTheSampleTypeBeforeAnyMessage)
