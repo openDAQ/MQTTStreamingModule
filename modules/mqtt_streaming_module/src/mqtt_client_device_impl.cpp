@@ -2,7 +2,9 @@
 #include "mqtt_streaming_module/mqtt_subscriber_fb_impl.h"
 #include "mqtt_streaming_module/mqtt_publisher_fb_impl.h"
 #include <mqtt_streaming_module/mqtt_client_device_impl.h>
+#include <coreobjects/exceptions.h>
 #include <coretypes/enumeration_factory.h>
+#include <opendaq/authentication_method_factory.h>
 #include <opendaq/device_info_factory.h>
 #include <opendaq/device_type_factory.h>
 #include <opendaq/function_block_type_factory.h>
@@ -89,19 +91,41 @@ void MqttClientDeviceImpl::initMqttSubscriber()
     subscriber->setUsernamePasswrod(connectionSettings.username, connectionSettings.password);
 
     connectedDone = false;
-    auto connectedPromise = std::make_shared<std::promise<bool>>();
+    auto connectedPromise = std::make_shared<std::promise<void>>();
     connectedFuture = connectedPromise->get_future();
 
+    // One callback for the device lifetime. The first decisive outcome of the initial connection - connected, or the
+    // credentials rejected - resolves the future the constructor waits on.
     subscriber->setConnectedCb(
-        [this, connectedPromise]
+        [this, connectedPromise](int code, const std::string& message)
         {
-            bool expected = false;
-            if (connectedDone.compare_exchange_strong(expected, true))
+
+            if (code == MQTTASYNC_SUCCESS)
             {
                 setConnectionStatus("Connected");
-                connectedPromise->set_value(true);
-                std::scoped_lock lock(componentStatusSync);
-                setComponentStatus(ComponentStatus::Ok);
+                {
+                    std::scoped_lock lock(componentStatusSync);
+                    setComponentStatus(ComponentStatus::Ok);
+                }
+                if (!connectedDone.exchange(true))
+                    connectedPromise->set_value();
+            }
+            else
+            {
+                const auto failure = fmt::format("{} (code {}) {}", mqtt::MqttAsyncClient::connectFailureCodeToString(code), code, message);
+                if (mqtt::MqttAsyncClient::isAuthenticationRejected(code))
+                {
+                    LOG_E("MQTT: the MQTT broker rejected the credentials: {}", failure);
+                    // Ends the wait at once - the retries would be rejected as well
+                    if (!connectedDone.exchange(true))
+                        connectedPromise->set_exception(
+                            std::make_exception_ptr(AuthenticationFailedException("The MQTT broker rejected the credentials: {}", failure)));
+                }
+                else
+                {
+                    // Reported only for the first attempt of `connect`; Paho's automatic reconnect then retries silently
+                    LOG_W("MQTT: the first attempt to connect to the MQTT broker failed, retrying: {}", failure);
+                }
             }
         });
 
@@ -171,16 +195,12 @@ void MqttClientDeviceImpl::readProperties(const PropertyObjectPtr& config)
 
 bool MqttClientDeviceImpl::waitForConnection(const int timeoutMs)
 {
-    bool res =
-        (connectedFuture.wait_for(std::chrono::milliseconds(timeoutMs)) == std::future_status::ready && connectedFuture.get() == true);
-    subscriber->setConnectedCb(
-        [this]
-        {
-            setConnectionStatus("Connected");
-            std::scoped_lock lock(componentStatusSync);
-            setComponentStatus(ComponentStatus::Ok);
-        });
-    return res;
+    // On timeout, claim the outcome; failing to claim it means the callback just did and is resolving the future
+    if (connectedFuture.wait_for(std::chrono::milliseconds(timeoutMs)) != std::future_status::ready && !connectedDone.exchange(true))
+        return false;
+    // Rethrows the AuthenticationFailedException of a rejected credential
+    connectedFuture.get();
+    return true;
 }
 
 void MqttClientDeviceImpl::setConnectionStatus(const std::string& value, const std::string& message)
@@ -245,13 +265,13 @@ PropertyObjectPtr MqttClientDeviceImpl::CreateDefaultConfig()
     {
         auto builder =
             StringPropertyBuilder(PROPERTY_NAME_CLIENT_USERNAME, DEFAULT_USERNAME)
-                .setDescription(fmt::format("Username for MQTT broker authentication. By default it is set to \"{}\".", DEFAULT_USERNAME));
+                .setDescription("Deprecated: supply the credential through the authentication config instead");
         config.addProperty(builder.build());
     }
     {
         auto builder =
             StringPropertyBuilder(PROPERTY_NAME_CLIENT_PASSWORD, DEFAULT_PASSWORD)
-                .setDescription(fmt::format("Password for MQTT broker authentication. By default it is set to \"{}\".", DEFAULT_PASSWORD));
+                .setDescription("Deprecated: supply the credential through the authentication config instead");
         config.addProperty(builder.build());
     }
     {
@@ -278,10 +298,14 @@ PropertyObjectPtr MqttClientDeviceImpl::CreateDefaultConfig()
 
 DeviceTypePtr MqttClientDeviceImpl::CreateType()
 {
-    return DeviceType(CLIENT_DEVICE_TYPE_ID,
-                      CLIENT_DEVICE_TYPE_NAME,
-                      "The MQTT device connects to an MQTT broker. It may contain nested publisher/subscriber FBs.",
-                      CLIENT_DEVICE_CONN_PREFIX,
-                      CreateDefaultConfig());
+    return DeviceTypeBuilder()
+        .setId(CLIENT_DEVICE_TYPE_ID)
+        .setName(CLIENT_DEVICE_TYPE_NAME)
+        .setDescription("The MQTT device connects to an MQTT broker. It may contain nested publisher/subscriber FBs.")
+        .setConnectionStringPrefix(CLIENT_DEVICE_CONN_PREFIX)
+        .setDefaultConfig(CreateDefaultConfig())
+        .addAuthenticationMethod(StandardAnonymousAuthenticationMethod())
+        .addAuthenticationMethod(StandardUserNamePasswordAuthenticationMethod())
+        .build();
 }
 END_NAMESPACE_OPENDAQ_MQTT_STREAMING_MODULE

@@ -33,16 +33,16 @@ jobs:
           {
             "match-jobs": ["ubuntu-*"],
             "apt-install": ["mosquitto"],
-            "run": "mosquitto -d"
+            "run": "bash tests/broker/start_test_broker.sh --stop-running"
           },
           {
             "match-jobs": ["windows-*"],
-            "run": "$ErrorActionPreference='Stop'; Invoke-WebRequest -Uri 'https://mosquitto.org/files/binary/win64/mosquitto-2.0.18-install-windows-x64.exe' -OutFile mosq.exe; Start-Process -FilePath ./mosq.exe -ArgumentList '/S' -Wait; Start-Service mosquitto"
+            "run": "$ErrorActionPreference='Stop'; Invoke-WebRequest -Uri 'https://mosquitto.org/files/binary/win64/mosquitto-2.0.18-install-windows-x64.exe' -OutFile mosq.exe; Start-Process -FilePath ./mosq.exe -ArgumentList '/S' -Wait; ./tests/broker/start_test_broker.ps1 -StopRunning"
           },
           {
             "match-jobs": ["macos-*"],
             "brew-install": ["mosquitto"],
-            "run": "$(brew --prefix mosquitto)/sbin/mosquitto -d"
+            "run": "bash tests/broker/start_test_broker.sh --stop-running"
           }
         ]
       cmake-presets: >

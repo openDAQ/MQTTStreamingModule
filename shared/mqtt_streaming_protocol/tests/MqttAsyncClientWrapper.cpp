@@ -35,8 +35,10 @@ bool MqttAsyncClientWrapper::createConnection(const std::string& url, const std:
     connectedFuture = connectedPromise.get_future();
 
     instance->setConnectedCb(
-        [this]()
+        [this](int code, const std::string& /*message*/)
         {
+            if (code != MQTTASYNC_SUCCESS)
+                return;
             bool expected = false;
             if (connectedDone.compare_exchange_strong(expected, true))
             {
