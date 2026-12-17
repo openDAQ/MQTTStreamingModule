@@ -46,7 +46,7 @@ jobs:
           },
           {
             "match-jobs": ["macos-*-x86_64-*"],
-            "run": "curl -fsSLO https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg && sudo installer -pkg MacPorts-2.12.7-26-Tahoe.pkg -target / && sudo /opt/local/bin/port -N install mosquitto && PATH=/opt/local/sbin:/opt/local/bin:$PATH bash tests/broker/start_test_broker.sh --stop-running"
+            "run": "curl -fsSLO https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg && sudo installer -pkg MacPorts-2.12.7-26-Tahoe.pkg -target / && sudo /opt/local/bin/port -N install mosquitto && bash tests/broker/start_test_broker.sh --stop-running"
           }
         ]
       cmake-presets: >

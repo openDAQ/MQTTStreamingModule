@@ -26,7 +26,8 @@ find_tool()
         command -v "$tool"
         return
     fi
-    for dir in /usr/sbin /usr/local/sbin; do
+    # /opt/local: MacPorts, whose paths a non-login shell does not get
+    for dir in /usr/sbin /usr/local/sbin /opt/local/sbin /opt/local/bin; do
         if [ -x "$dir/$tool" ]; then
             echo "$dir/$tool"
             return
