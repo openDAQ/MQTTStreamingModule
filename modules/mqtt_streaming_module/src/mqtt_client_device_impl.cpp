@@ -4,7 +4,9 @@
 #include <mqtt_streaming_module/mqtt_client_device_impl.h>
 #include <coreobjects/exceptions.h>
 #include <coretypes/enumeration_factory.h>
+#ifndef DAQMODULES_MQTT_SDK_3_40
 #include <opendaq/authentication_method_factory.h>
+#endif
 #include <opendaq/device_info_factory.h>
 #include <opendaq/device_type_factory.h>
 #include <opendaq/function_block_type_factory.h>
@@ -266,13 +268,21 @@ PropertyObjectPtr MqttClientDeviceImpl::CreateDefaultConfig()
     {
         auto builder =
             StringPropertyBuilder(PROPERTY_NAME_CLIENT_USERNAME, DEFAULT_USERNAME)
+#ifdef DAQMODULES_MQTT_SDK_3_40
+                .setDescription(fmt::format("Username for MQTT broker authentication. By default it is set to \"{}\".", DEFAULT_USERNAME));
+#else
                 .setDescription("Deprecated: supply the credential through the authentication config instead");
+#endif
         config.addProperty(builder.build());
     }
     {
         auto builder =
             StringPropertyBuilder(PROPERTY_NAME_CLIENT_PASSWORD, DEFAULT_PASSWORD)
+#ifdef DAQMODULES_MQTT_SDK_3_40
+                .setDescription(fmt::format("Password for MQTT broker authentication. By default it is set to \"{}\".", DEFAULT_PASSWORD));
+#else
                 .setDescription("Deprecated: supply the credential through the authentication config instead");
+#endif
         config.addProperty(builder.build());
     }
     {
@@ -305,8 +315,10 @@ DeviceTypePtr MqttClientDeviceImpl::CreateType()
         .setDescription("The MQTT device connects to an MQTT broker. It may contain nested publisher/subscriber FBs.")
         .setConnectionStringPrefix(CLIENT_DEVICE_CONN_PREFIX)
         .setDefaultConfig(CreateDefaultConfig())
+#ifndef DAQMODULES_MQTT_SDK_3_40
         .addAuthenticationMethod(StandardAnonymousAuthenticationMethod())
         .addAuthenticationMethod(StandardUserNamePasswordAuthenticationMethod())
+#endif
         .build();
 }
 END_NAMESPACE_OPENDAQ_MQTT_STREAMING_MODULE
