@@ -90,7 +90,7 @@ void MqttClientDeviceImpl::initMqttSubscriber()
     subscriber->setClientId(connectionSettings.clientId);
     subscriber->setUsernamePasswrod(connectionSettings.username, connectionSettings.password);
 
-    connectedDone = false;
+    connectionOutcomeClaimed = false;
     auto connectedPromise = std::make_shared<std::promise<void>>();
     connectedFuture = connectedPromise->get_future();
 
@@ -107,7 +107,7 @@ void MqttClientDeviceImpl::initMqttSubscriber()
                     std::scoped_lock lock(componentStatusSync);
                     setComponentStatus(ComponentStatus::Ok);
                 }
-                if (!connectedDone.exchange(true))
+                if (!connectionOutcomeClaimed.exchange(true))
                     connectedPromise->set_value();
             }
             else
@@ -117,7 +117,7 @@ void MqttClientDeviceImpl::initMqttSubscriber()
                 {
                     LOG_E("MQTT: the MQTT broker rejected the credentials: {}", failure);
                     // Ends the wait at once - the retries would be rejected as well
-                    if (!connectedDone.exchange(true))
+                    if (!connectionOutcomeClaimed.exchange(true))
                         connectedPromise->set_exception(
                             std::make_exception_ptr(AuthenticationFailedException("The MQTT broker rejected the credentials: {}", failure)));
                 }
@@ -196,7 +196,8 @@ void MqttClientDeviceImpl::readProperties(const PropertyObjectPtr& config)
 bool MqttClientDeviceImpl::waitForConnection(const int timeoutMs)
 {
     // On timeout, claim the outcome; failing to claim it means the callback just did and is resolving the future
-    if (connectedFuture.wait_for(std::chrono::milliseconds(timeoutMs)) != std::future_status::ready && !connectedDone.exchange(true))
+    if (connectedFuture.wait_for(std::chrono::milliseconds(timeoutMs)) != std::future_status::ready &&
+        !connectionOutcomeClaimed.exchange(true))
         return false;
     // Rethrows the AuthenticationFailedException of a rejected credential
     connectedFuture.get();

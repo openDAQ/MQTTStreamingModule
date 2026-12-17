@@ -70,7 +70,7 @@ protected:
     // Resolved by the first outcome of the initial connection: connected, or the credentials rejected
     std::future<void> connectedFuture;
     // Whether the outcome of the initial connection is claimed - by the connected callback, or by the connect timeout
-    std::atomic<bool> connectedDone{false};
+    std::atomic<bool> connectionOutcomeClaimed{false};
     std::unordered_map<std::string, std::string> deviceMap;         // device name -> signal list JSON
     std::mutex componentStatusSync;
 };
