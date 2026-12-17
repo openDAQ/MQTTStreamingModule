@@ -44,7 +44,9 @@ InstancePtr createInstance()
 // Creates the add-device config the credentials are supplied with:
 // `useLegacyConfig == true` - the legacy default add-device config, via the "Username"/"Password" of its device type config,
 // `useLegacyConfig == false` - an IAddDeviceConfig, via the supplied credential of its authentication config; needs openDAQ 3.50
-PropertyObjectPtr createAddDeviceConfig(const InstancePtr& instance, const std::string& connectionString, bool useLegacyConfig)
+PropertyObjectPtr createAddDeviceConfig(const InstancePtr& instance,
+                                        [[maybe_unused]] const std::string& connectionString,
+                                        [[maybe_unused]] bool useLegacyConfig)
 {
 #ifndef DAQMODULES_MQTT_SDK_3_40
     if (!useLegacyConfig)
