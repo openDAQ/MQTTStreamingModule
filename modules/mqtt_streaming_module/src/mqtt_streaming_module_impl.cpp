@@ -48,7 +48,9 @@ DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& /*connectionStrin
 {
     // The device type supports authentication methods, so the module manager always passes login parameters to
     // `createDevice2`; the credentials come from them only.
-    DAQ_THROW_EXCEPTION(NotImplementedException, "The MQTT client device is created with login parameters only");
+    DAQ_THROW_EXCEPTION(NotImplementedException,
+                        "The MQTT client device cannot be created without login parameters; "
+                        "for an anonymous connection, pass them with the \"Anonymous\" authentication method");
 }
 
 DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const ConnectionParamsPtr& params)
