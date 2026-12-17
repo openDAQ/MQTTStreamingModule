@@ -46,24 +46,25 @@ DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& /*connectionStrin
                                               const ComponentPtr& /*parent*/,
                                               const PropertyObjectPtr& /*config*/)
 {
-    // The device type supports authentication methods, so the module manager always creates its devices through
-    // `createAuthenticatedDevice`; the credentials come from the login parameters only.
+    // The device type supports authentication methods, so the module manager always passes login parameters to
+    // `createDevice2`; the credentials come from them only.
     DAQ_THROW_EXCEPTION(NotImplementedException, "The MQTT client device is created with login parameters only");
 }
 
-DevicePtr MqttStreamingModule::onCreateAuthenticatedDevice(const StringPtr& connectionString,
-                                                           const ComponentPtr& parent,
-                                                           const PropertyObjectPtr& config,
-                                                           const LoginParametersPtr& loginParameters)
+DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const ConnectionParamsPtr& params)
 {
+    const LoginParametersPtr loginParameters = params.getLoginParameters();
+    if (!loginParameters.assigned())
+        return Module::onCreateDevice2(parent, params);
+
+    const StringPtr connectionString = params.getConnectionString();
+
     if (!context.assigned())
         DAQ_THROW_EXCEPTION(InvalidParameterException, "Context is not available.");
     if (!connectionString.assigned())
         DAQ_THROW_EXCEPTION(ArgumentNullException, "Connection string is not assigned.");
-    if (!loginParameters.assigned())
-        DAQ_THROW_EXCEPTION(ArgumentNullException, "Login parameters are not assigned.");
 
-    PropertyObjectPtr deviceConfig = populateDefaultConfig(config);
+    PropertyObjectPtr deviceConfig = populateDefaultConfig(params.getConfig());
 
     // The login credentials replace any "Username"/"Password" of the device config - no credentials, anonymous connection
     const auto credentials = GetLoginCredentials(loginParameters);

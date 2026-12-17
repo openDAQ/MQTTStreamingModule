@@ -131,10 +131,10 @@ TEST_F(MqttClientAuthenticationTest, DeviceTypeAuthenticationMethods)
     const auto deviceType = instance.getAvailableDeviceTypes().get(DeviceTypeId);
 
     const auto authConfig = deviceType.createAuthenticationConfig();
-    ASSERT_EQ(authConfig.getAuthenticationMethods().getKeyList(), List<IString>(StandardAnonymousId, StandardUserNamePasswordId));
+    ASSERT_EQ(authConfig.getAvailableAuthenticationMethods().getKeyList(), List<IString>(StandardAnonymousId, StandardUserNamePasswordId));
 
     // "Anonymous" is added first, so it is the default selection
-    ASSERT_EQ(authConfig.getSelectedAuthenticationMethod().getId(), StandardAnonymousId);
+    ASSERT_EQ(authConfig.getAuthenticationMethod().getId(), StandardAnonymousId);
 }
 
 TEST_P(MqttClientAuthenticationConfigTest, AnonymousProhibited)
@@ -218,7 +218,7 @@ TEST_F(MqttClientAuthenticationTest, RejectionDoesNotWaitForConnectionTimeout)
     ASSERT_LT(std::chrono::steady_clock::now() - start, 5s);
 }
 
-// Devices are created with login parameters only - the module manager always calls `createAuthenticatedDevice`
+// Devices are created with login parameters only - the module manager always passes them to `createDevice2`
 TEST_F(MqttClientAuthenticationTest, CreateDeviceNotImplemented)
 {
     ModulePtr module;

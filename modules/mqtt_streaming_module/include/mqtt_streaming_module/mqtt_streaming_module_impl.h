@@ -32,10 +32,7 @@ public:
     DevicePtr onCreateDevice(const StringPtr& connectionString,
                              const ComponentPtr& parent,
                              const PropertyObjectPtr& config) override;
-    DevicePtr onCreateAuthenticatedDevice(const StringPtr& connectionString,
-                                          const ComponentPtr& parent,
-                                          const PropertyObjectPtr& config,
-                                          const LoginParametersPtr& loginParameters) override;
+    DevicePtr onCreateDevice2(const ComponentPtr& parent, const ConnectionParamsPtr& params) override;
 
     /// Host and port taken from a `daq.mqtt://host[:port]` connection string.
     struct BrokerAddress
