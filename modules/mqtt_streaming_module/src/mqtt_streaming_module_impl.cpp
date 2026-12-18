@@ -10,6 +10,7 @@
 #ifndef DAQMODULES_MQTT_SDK_3_40
 #include <opendaq/authentication_method_factory.h>
 #include <opendaq/security_exceptions.h>
+#include <opendaq/transport_option_factory.h>
 #endif
 #include <opendaq/custom_log.h>
 #include <opendaq/device_info_factory.h>
@@ -23,6 +24,57 @@ BEGIN_NAMESPACE_OPENDAQ_MQTT_STREAMING_MODULE
 
 static const std::regex RegexIpv6Hostname(R"(^(.+://)?(\[[a-fA-F0-9:]+(?:\%[a-zA-Z0-9_\.-~]+)?\])(?::(\d+))?(/.*)?$)");
 static const std::regex RegexIpv4Hostname(R"(^(.+://)?([^:/\s]+)(?::(\d+))?(/.*)?$)");
+
+#ifndef DAQMODULES_MQTT_SDK_3_40
+
+namespace
+{
+
+// The module manager always passes the transport option it resolved
+TransportOptionPtr RequiredTransportOption(const ConnectionParamsPtr& params)
+{
+    const TransportOptionPtr option = params.getTransportOption();
+    if (!option.assigned())
+    {
+        DAQ_THROW_EXCEPTION(InvalidParameterException,
+                            R"(Connection parameters of "{}" have no transport option, set one with IConnectionParamsBuilder)",
+                            params.getConnectionString());
+    }
+
+    return option;
+}
+
+// A Port changed in the config comes first, and must not differ from a port set in the transport config.
+Int ConnectionPort(const ConnectionParamsPtr& params,
+                   const PropertyObjectPtr& config,
+                   const TransportOptionPtr& option,
+                   [[maybe_unused]] const LoggerComponentPtr& loggerComponent)
+{
+    const Int configPort = config.getPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT);
+    if (configPort != DEFAULT_PORT)
+    {
+        const StringPtr connectionString = params.getConnectionString();
+        if (params.getPortExplicit() && configPort != option.getPort())
+        {
+            DAQ_THROW_EXCEPTION(InvalidParameterException,
+                                R"(Config property "Port" of "{}" is {}, but the transport config sets port {}, set only the latter)",
+                                connectionString,
+                                configPort,
+                                option.getPort());
+        }
+
+        LOG_D(R"(Connecting to "{}" at port {} set by the deprecated "Port" config property (port of the transport option: {}))",
+              connectionString,
+              configPort,
+              option.getPort());
+        return configPort;
+    }
+    return option.getPort();
+}
+
+}
+
+#endif
 
 MqttStreamingModule::MqttStreamingModule(ContextPtr context)
     : Module(MODULE_NAME,
@@ -100,15 +152,16 @@ DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const
 
     auto conParam = parseConnectionString(connectionString);
 
+#ifdef DAQMODULES_MQTT_SDK_3_40
     // A port in the connection string wins over the Port property; the property is the fallback.
     if (conParam.port == 0)
-    {
         conParam.port = static_cast<uint16_t>(deviceConfig.getPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT).asPtr<IInteger>());
-    }
-    else
-    {
-        deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT, conParam.port);
-    }
+#else
+    const TransportOptionPtr transportOption = RequiredTransportOption(params);
+    conParam.port = static_cast<uint16_t>(ConnectionPort(params, deviceConfig, transportOption, loggerComponent));
+#endif
+    // The device shows the port it is connected at
+    deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT, conParam.port);
 
     const auto formedConnectionString = formatConnectionString(conParam);
 
@@ -128,9 +181,16 @@ DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const
     connectionInfo.setProtocolType(ProtocolType::Unknown);
     connectionInfo.setConnectionType("TCP/IP");
     connectionInfo.addAddress(conParam.host);
-    connectionInfo.setPort(conParam.port);
     connectionInfo.setPrefix(CLIENT_DEVICE_CONN_PREFIX);
     connectionInfo.setConnectionString(formedConnectionString);
+#ifdef DAQMODULES_MQTT_SDK_3_40
+    connectionInfo.setPort(conParam.port);
+#else
+    // The connection info lists only the option the connection uses, at the port it is connected to
+    auto connectedOptions = Dict<IString, ITransportOption>();
+    connectedOptions.set(transportOption.getId(), TransportOptionBuilderCopy(transportOption).setPort(conParam.port).build());
+    connectionInfo.setAvailableTransportOptions(connectedOptions);
+#endif
 
     LOG_I("MQTT device (GlobalId: {}) created", device.getGlobalId());
 

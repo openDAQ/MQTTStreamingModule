@@ -15,13 +15,14 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
 1) **MQTT client Device (OpenDAQMQTTDevice)**:
    - **Where**: *mqtt_streaming_module/src/mqtt_client_device_impl.cpp, include/mqtt_streaming_module/...*
    - **Purpose**: Represents the MQTT broker as an openDAQ device - the connection point through which function blocks are created.
-   - **Connection string**: `daq.mqtt://<host>[:<port>]`, for example `daq.mqtt://127.0.0.1:1883`. The device is added with `instance.addDevice(...)`. The broker host always comes from the connection string; a port given there takes precedence over the *Port* property.
+   - **Connection string**: `daq.mqtt://<host>[:<port>]`, for example `daq.mqtt://127.0.0.1:1883`. The device is added with `instance.addDevice(...)`. The broker host always comes from the connection string. The port is the one of the transport config of the add-device config: the port set there, else the port the connection string names, else *1883*. On openDAQ 3.40, which has no transport config, a port in the connection string takes precedence over the *Port* property.
    - **Main properties:**
-      - *Port* (integer) — Port number for the MQTT broker connection, used only when the connection string carries no port. By default, it is set to *1883*.
+      - *Port* (integer) — deprecated: set the port through the transport config instead. A value other than *1883* is the port to connect at, and the add fails when the transport config sets another port. On openDAQ 3.40 it is the port used when the connection string carries no port.
       - *Username* (string) — deprecated: supply the credential through the authentication config instead (see *Authentication* below). By default, it is empty.
       - *Password* (string) — deprecated: supply the credential through the authentication config instead. By default, it is empty.
       - *ConnectionTimeout* (integer) — Timeout in milliseconds for the initial connection to the MQTT broker. If the connection fails, an exception is thrown. By default, it is set to *3000 ms*.
    - **Authentication**: the device type supports the *Anonymous* (default) and *UserNamePassword* authentication methods of the openDAQ authentication API. The credentials are supplied with the authentication config of the add-device config (`instance.createAddDeviceConfig(...)`); the module itself takes the credentials of the login parameters only - legacy *Username*/*Password* config values reach it only as the openDAQ module manager converts them into the authentication config. A broker rejecting the credentials fails the device creation at once with `AuthenticationFailedException`, without waiting for the *ConnectionTimeout*.
+   - **Transport**: the device type lists one transport option, `tcp`, at port *1883*. The connection info of the device lists it at the port the device is connected at. **TODO**: Lock in the transport option ID (`tcp`) before the openDAQ 3.50 release.
    - **Connection status**: exposed through the device's connection status container under the *ConfigurationStatus* alias, e.g. `device.getConnectionStatusContainer().getStatus("ConfigurationStatus")`.
 2) **MQTT publisher Function Block (MQTTJSONPublisherFB)**:
    - **Where**: *include/mqtt_streaming_module/mqtt_publisher_fb_impl.h, src/mqtt_publisher_fb_impl.cpp*
