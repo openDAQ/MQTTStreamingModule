@@ -1,10 +1,12 @@
 #include <coreobjects/exceptions.h>
 #include <mqtt_streaming_module/module_dll.h>
+#ifndef DAQMODULES_MQTT_SDK_3_40
 #include <opendaq/authentication_method_factory.h>
+#include <opendaq/security_exceptions.h>
+#endif
 #include <opendaq/config_provider_factory.h>
 #include <opendaq/device_info_factory.h>
 #include <opendaq/instance_factory.h>
-#include <opendaq/security_exceptions.h>
 #include <testutils/testutils.h>
 #include <chrono>
 
@@ -41,11 +43,15 @@ InstancePtr createInstance()
 
 // Creates the add-device config the credentials are supplied with:
 // `useLegacyConfig == true` - the legacy default add-device config, via the "Username"/"Password" of its device type config,
-// `useLegacyConfig == false` - an IAddDeviceConfig, via the supplied credential of its authentication config
-PropertyObjectPtr createAddDeviceConfig(const InstancePtr& instance, const std::string& connectionString, bool useLegacyConfig)
+// `useLegacyConfig == false` - an IAddDeviceConfig, via the supplied credential of its authentication config; needs openDAQ 3.50
+PropertyObjectPtr createAddDeviceConfig(const InstancePtr& instance,
+                                        [[maybe_unused]] const std::string& connectionString,
+                                        [[maybe_unused]] bool useLegacyConfig)
 {
+#ifndef DAQMODULES_MQTT_SDK_3_40
     if (!useLegacyConfig)
         return instance.createAddDeviceConfig(DeviceInfo(connectionString)).asPtr<IPropertyObject>();
+#endif
     // The legacy config mode exercises the still-functional but deprecated legacy add-device config API
 #if defined(__GNUC__)
     #pragma GCC diagnostic push
@@ -74,9 +80,11 @@ void setCredentials(const PropertyObjectPtr& config, const std::string& userName
         return;
     }
 
+#ifndef DAQMODULES_MQTT_SDK_3_40
     const auto authConfig = config.asPtr<IAddDeviceConfig>().getAuthenticationConfig();
     authConfig.setAuthenticationMethod(StandardUserNamePasswordId);
     authConfig.setSuppliedCredential(Dict<IString, IString>({{"UserName", userName}, {"Password", password}}));
+#endif
 }
 
 std::string configModeName(const testing::TestParamInfo<bool>& info)
@@ -126,6 +134,8 @@ class MqttClientAuthenticationConfigTest : public MqttClientAuthenticationTest, 
 {
 };
 
+#ifndef DAQMODULES_MQTT_SDK_3_40
+
 TEST_F(MqttClientAuthenticationTest, DeviceTypeAuthenticationMethods)
 {
     const auto deviceType = instance.getAvailableDeviceTypes().get(DeviceTypeId);
@@ -136,6 +146,8 @@ TEST_F(MqttClientAuthenticationTest, DeviceTypeAuthenticationMethods)
     // "Anonymous" is added first, so it is the default selection
     ASSERT_EQ(authConfig.getAuthenticationMethod().getId(), StandardAnonymousId);
 }
+
+#endif
 
 TEST_P(MqttClientAuthenticationConfigTest, AnonymousProhibited)
 {
@@ -178,6 +190,12 @@ TEST_P(MqttClientAuthenticationConfigTest, AnonymousAllowed)
     ASSERT_EQ(device.getPropertyValue("Username"), UserName);
 }
 
+#ifdef DAQMODULES_MQTT_SDK_3_40
+
+INSTANTIATE_TEST_SUITE_P(ConfigMode, MqttClientAuthenticationConfigTest, testing::Values(true), configModeName);
+
+#else
+
 INSTANTIATE_TEST_SUITE_P(ConfigMode, MqttClientAuthenticationConfigTest, testing::Bool(), configModeName);
 
 TEST_F(MqttClientAuthenticationTest, UserNamePasswordWithoutCredentials)
@@ -188,8 +206,10 @@ TEST_F(MqttClientAuthenticationTest, UserNamePasswordWithoutCredentials)
     ASSERT_THROW(instance.addDevice(AnonymousProhibitedConnectionString, config.asPtr<IPropertyObject>()), CredentialsRequiredException);
 }
 
-// The device type config with the "Username"/"Password" properties, passed to `addDevice` as is - the module manager converts
-// them into the authentication config; the module takes the credentials of the login parameters only
+#endif
+
+// The device type config with the "Username"/"Password" properties, passed to `addDevice` as is - the module manager of
+// openDAQ 3.50 converts them into the authentication config, on 3.40 the module reads them itself
 TEST_F(MqttClientAuthenticationTest, LegacyTypeConfigCredentials)
 {
     const std::string connectionString = AnonymousProhibitedConnectionString;
@@ -205,6 +225,15 @@ TEST_F(MqttClientAuthenticationTest, LegacyTypeConfigCredentials)
     ASSERT_EQ(device.getPropertyValue("Username"), UserName);
 }
 
+// The password is ignored, so the connection is anonymous
+TEST_F(MqttClientAuthenticationTest, PasswordWithoutUserName)
+{
+    DevicePtr device;
+    ASSERT_NO_THROW(device = instance.addDevice(AnonymousAllowedConnectionString, createTypeConfig("", Password)));
+    ASSERT_TRUE(device.assigned());
+    ASSERT_EQ(device.getPropertyValue("Username"), "");
+}
+
 // A rejection by the broker fails the device creation at once, not after the connection timeout
 TEST_F(MqttClientAuthenticationTest, RejectionDoesNotWaitForConnectionTimeout)
 {
@@ -218,6 +247,8 @@ TEST_F(MqttClientAuthenticationTest, RejectionDoesNotWaitForConnectionTimeout)
     ASSERT_LT(std::chrono::steady_clock::now() - start, 5s);
 }
 
+#ifndef DAQMODULES_MQTT_SDK_3_40
+
 // Devices are created with login parameters only - the module manager always passes them to `createDevice2`
 TEST_F(MqttClientAuthenticationTest, CreateDeviceNotImplemented)
 {
@@ -226,3 +257,5 @@ TEST_F(MqttClientAuthenticationTest, CreateDeviceNotImplemented)
     ASSERT_THROW(module.createDevice(AnonymousAllowedConnectionString, nullptr, createTypeConfig(UserName, Password)),
                  NotImplementedException);
 }
+
+#endif

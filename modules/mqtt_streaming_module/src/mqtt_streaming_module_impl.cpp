@@ -7,8 +7,10 @@
 #include <mqtt_streaming_module/mqtt_client_device_impl.h>
 #include <mqtt_streaming_module/version.h>
 #include <opendaq/address_info_factory.h>
+#ifndef DAQMODULES_MQTT_SDK_3_40
 #include <opendaq/authentication_method_factory.h>
 #include <opendaq/security_exceptions.h>
+#endif
 #include <opendaq/custom_log.h>
 #include <opendaq/device_info_factory.h>
 #include <opendaq/device_type_factory.h>
@@ -42,6 +44,15 @@ DictPtr<IString, IDeviceType> MqttStreamingModule::onGetAvailableDeviceTypes()
     return result;
 }
 
+#ifdef DAQMODULES_MQTT_SDK_3_40
+
+DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& connectionString,
+                                              const ComponentPtr& parent,
+                                              const PropertyObjectPtr& config)
+{
+
+#else
+
 DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& /*connectionString*/,
                                               const ComponentPtr& /*parent*/,
                                               const PropertyObjectPtr& /*config*/)
@@ -60,18 +71,32 @@ DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const
         return Module::onCreateDevice2(parent, params);
 
     const StringPtr connectionString = params.getConnectionString();
+    const PropertyObjectPtr config = params.getConfig();
+
+#endif
 
     if (!context.assigned())
         DAQ_THROW_EXCEPTION(InvalidParameterException, "Context is not available.");
     if (!connectionString.assigned())
         DAQ_THROW_EXCEPTION(ArgumentNullException, "Connection string is not assigned.");
 
-    PropertyObjectPtr deviceConfig = populateDefaultConfig(params.getConfig());
+    PropertyObjectPtr deviceConfig = populateDefaultConfig(config);
 
+#ifdef DAQMODULES_MQTT_SDK_3_40
+    // MQTT 3.1.1 forbids a password without a user name, a broker closes such a connection without a reason.
+    const StringPtr username = deviceConfig.getPropertyValue(PROPERTY_NAME_CLIENT_USERNAME);
+    const StringPtr password = deviceConfig.getPropertyValue(PROPERTY_NAME_CLIENT_PASSWORD);
+    if (username.getLength() == 0 && password.getLength() != 0)
+    {
+        LOG_W("MQTT: the password is ignored because the user name is empty, connecting anonymously");
+        deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_PASSWORD, "");
+    }
+#else
     // The login credentials replace any "Username"/"Password" of the device config - no credentials, anonymous connection
     const auto credentials = GetLoginCredentials(loginParameters);
     deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_USERNAME, credentials.hasKey("UserName") ? credentials.get("UserName") : String(""));
     deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_PASSWORD, credentials.hasKey("Password") ? credentials.get("Password") : String(""));
+#endif
 
     auto conParam = parseConnectionString(connectionString);
 
@@ -153,6 +178,8 @@ StringPtr MqttStreamingModule::formatConnectionString(const MqttStreamingModule:
     return String(fmt::format("{}://{}:{}", CLIENT_DEVICE_CONN_PREFIX, conParam.host, conParam.port));
 }
 
+#ifndef DAQMODULES_MQTT_SDK_3_40
+
 DictPtr<IString, IString> MqttStreamingModule::GetLoginCredentials(const LoginParametersPtr& loginParameters)
 {
     const StringPtr methodId = loginParameters.getAuthenticationMethod().getId();
@@ -172,6 +199,8 @@ DictPtr<IString, IString> MqttStreamingModule::GetLoginCredentials(const LoginPa
 
     DAQ_THROW_EXCEPTION(NotSupportedException, "Authentication method \"{}\" is not supported by the MQTT client", methodId);
 }
+
+#endif
 
 DeviceTypePtr MqttStreamingModule::createDeviceType()
 {
