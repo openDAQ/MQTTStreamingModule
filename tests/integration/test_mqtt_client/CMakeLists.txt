@@ -4,6 +4,11 @@ set(TEST_SOURCES test_app.cpp
                  test_mqtt_client_authentication.cpp
 )
 
+# Transport options need openDAQ 3.50
+if (NOT ${REPO_OPTION_PREFIX}_SDK_3_40)
+    list(APPEND TEST_SOURCES test_mqtt_client_transport.cpp)
+endif()
+
 add_executable(${TEST_APP} ${TEST_SOURCES})
 
 target_link_libraries(${TEST_APP} PRIVATE ${OPENDAQ_SDK_TARGET_NAMESPACE}::opendaq_test_utils

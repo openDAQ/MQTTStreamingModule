@@ -6,6 +6,7 @@
 #include <coretypes/enumeration_factory.h>
 #ifndef DAQMODULES_MQTT_SDK_3_40
 #include <opendaq/authentication_method_factory.h>
+#include <opendaq/transport_option_factory.h>
 #endif
 #include <opendaq/device_info_factory.h>
 #include <opendaq/device_type_factory.h>
@@ -15,6 +16,19 @@
 BEGIN_NAMESPACE_OPENDAQ_MQTT_STREAMING_MODULE
 
 constexpr int MQTT_CLIENT_SYNC_DISCONNECT_TOUT = 3000;
+
+#ifndef DAQMODULES_MQTT_SDK_3_40
+
+// The transport options of the device type: plain TCP at the default port
+static DictPtr<IString, ITransportOption> DefaultTransportOptions()
+{
+    auto options = Dict<IString, ITransportOption>();
+    options.set(CLIENT_DEVICE_TRANSPORT_TCP,
+                TransportOptionBuilder(CLIENT_DEVICE_TRANSPORT_TCP).setPort(DEFAULT_PORT).setDescription("TCP").build());
+    return options;
+}
+
+#endif
 
 MqttClientDeviceImpl::MqttClientDeviceImpl(const ContextPtr& ctx,
                                            const ComponentPtr& parent,
@@ -290,9 +304,14 @@ PropertyObjectPtr MqttClientDeviceImpl::CreateDefaultConfig()
             IntPropertyBuilder(PROPERTY_NAME_CLIENT_BROKER_PORT, DEFAULT_PORT)
                 .setMinValue(1)
                 .setMaxValue(65535)
+#ifdef DAQMODULES_MQTT_SDK_3_40
                 .setDescription(fmt::format("Port number for MQTT broker connection. Used only when the connection string "
                                             "carries no port. By default it is set to {}.",
                                             DEFAULT_PORT));
+#else
+                .setDescription("Deprecated: set the port through the transport config instead. A changed value is the "
+                                "port to connect at, and the add fails when the transport config sets another port");
+#endif
         config.addProperty(builder.build());
     }
     {
@@ -318,6 +337,7 @@ DeviceTypePtr MqttClientDeviceImpl::CreateType()
 #ifndef DAQMODULES_MQTT_SDK_3_40
         .addAuthenticationMethod(StandardAnonymousAuthenticationMethod())
         .addAuthenticationMethod(StandardUserNamePasswordAuthenticationMethod())
+        .setAvailableTransportOptions(DefaultTransportOptions())
 #endif
         .build();
 }

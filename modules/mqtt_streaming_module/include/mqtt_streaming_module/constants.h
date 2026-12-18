@@ -64,6 +64,8 @@ static constexpr const char* JSON_DECODER_FB_NAME = "MQTTJSONDecoderFB";
 static constexpr const char* CLIENT_DEVICE_TYPE_ID = "OpenDAQMQTTDevice";
 static constexpr const char* CLIENT_DEVICE_TYPE_NAME = "MQTT client device";
 static constexpr const char* CLIENT_DEVICE_CONN_PREFIX = "daq.mqtt";
+// TODO: Lock in the transport option ID before the openDAQ 3.50 release
+static constexpr const char* CLIENT_DEVICE_TRANSPORT_TCP = "tcp";
 
 static const char* MQTT_LOCAL_CLIENT_DEVICE_ID_PREFIX = "MQTTClientDevice";
 static const char* MQTT_LOCAL_PUB_FB_ID_PREFIX = "MQTTJSONPublisherFB";
