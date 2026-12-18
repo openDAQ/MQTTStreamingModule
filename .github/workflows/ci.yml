@@ -56,6 +56,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get install -y --no-install-recommends mosquitto
+          bash tests/broker/start_test_broker.sh --stop-running
 
       - name: Run project tests with CMake
         if: matrix.os == 'ubuntu-latest'
@@ -135,8 +136,10 @@ jobs:
 
       - name: Install and run mosquitto Linux
         if: matrix.os == 'ubuntu-latest'
+        working-directory: module
         run: |
           sudo apt-get install -y --no-install-recommends mosquitto
+          bash tests/broker/start_test_broker.sh --stop-running
 
       - name: Run project tests with CMake
         if: matrix.os == 'ubuntu-latest'

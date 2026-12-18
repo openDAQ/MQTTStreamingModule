@@ -7,6 +7,8 @@
 #include <mqtt_streaming_module/mqtt_client_device_impl.h>
 #include <mqtt_streaming_module/version.h>
 #include <opendaq/address_info_factory.h>
+#include <opendaq/authentication_method_factory.h>
+#include <opendaq/security_exceptions.h>
 #include <opendaq/custom_log.h>
 #include <opendaq/device_info_factory.h>
 #include <opendaq/device_type_factory.h>
@@ -40,16 +42,37 @@ DictPtr<IString, IDeviceType> MqttStreamingModule::onGetAvailableDeviceTypes()
     return result;
 }
 
-DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& connectionString,
-                                              const ComponentPtr& parent,
-                                              const PropertyObjectPtr& config)
+DevicePtr MqttStreamingModule::onCreateDevice(const StringPtr& /*connectionString*/,
+                                              const ComponentPtr& /*parent*/,
+                                              const PropertyObjectPtr& /*config*/)
 {
+    // The device type supports authentication methods, so the module manager always passes login parameters to
+    // `createDevice2`; the credentials come from them only.
+    DAQ_THROW_EXCEPTION(NotImplementedException,
+                        "The MQTT client device cannot be created without login parameters; "
+                        "for an anonymous connection, pass them with the \"Anonymous\" authentication method");
+}
+
+DevicePtr MqttStreamingModule::onCreateDevice2(const ComponentPtr& parent, const ConnectionParamsPtr& params)
+{
+    const LoginParametersPtr loginParameters = params.getLoginParameters();
+    if (!loginParameters.assigned())
+        return Module::onCreateDevice2(parent, params);
+
+    const StringPtr connectionString = params.getConnectionString();
+
     if (!context.assigned())
         DAQ_THROW_EXCEPTION(InvalidParameterException, "Context is not available.");
     if (!connectionString.assigned())
         DAQ_THROW_EXCEPTION(ArgumentNullException, "Connection string is not assigned.");
 
-    PropertyObjectPtr deviceConfig = populateDefaultConfig(config);
+    PropertyObjectPtr deviceConfig = populateDefaultConfig(params.getConfig());
+
+    // The login credentials replace any "Username"/"Password" of the device config - no credentials, anonymous connection
+    const auto credentials = GetLoginCredentials(loginParameters);
+    deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_USERNAME, credentials.hasKey("UserName") ? credentials.get("UserName") : String(""));
+    deviceConfig.setPropertyValue(PROPERTY_NAME_CLIENT_PASSWORD, credentials.hasKey("Password") ? credentials.get("Password") : String(""));
+
     auto conParam = parseConnectionString(connectionString);
 
     // A port in the connection string wins over the Port property; the property is the fallback.
@@ -128,6 +151,26 @@ MqttStreamingModule::BrokerAddress MqttStreamingModule::parseConnectionString(co
 StringPtr MqttStreamingModule::formatConnectionString(const MqttStreamingModule::BrokerAddress& conParam)
 {
     return String(fmt::format("{}://{}:{}", CLIENT_DEVICE_CONN_PREFIX, conParam.host, conParam.port));
+}
+
+DictPtr<IString, IString> MqttStreamingModule::GetLoginCredentials(const LoginParametersPtr& loginParameters)
+{
+    const StringPtr methodId = loginParameters.getAuthenticationMethod().getId();
+    // "Anonymous" method - no credentials, connect anonymously
+    if (methodId == StandardAnonymousId)
+        return Dict<IString, IString>();
+
+    if (methodId == StandardUserNamePasswordId)
+    {
+        const DictPtr<IString, IString> credentials = loginParameters.getCredentials();
+        if (!credentials.assigned() || !credentials.hasKey("UserName") || !credentials.hasKey("Password"))
+            DAQ_THROW_EXCEPTION(CredentialsRequiredException,
+                                "Authentication method \"{}\" requires the \"UserName\" and \"Password\" credentials",
+                                methodId);
+        return credentials;
+    }
+
+    DAQ_THROW_EXCEPTION(NotSupportedException, "Authentication method \"{}\" is not supported by the MQTT client", methodId);
 }
 
 DeviceTypePtr MqttStreamingModule::createDeviceType()

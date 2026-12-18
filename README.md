@@ -18,9 +18,10 @@ MQTT module for the [OpenDAQ SDK](https://github.com/openDAQ/openDAQ). The modul
    - **Connection string**: `daq.mqtt://<host>[:<port>]`, for example `daq.mqtt://127.0.0.1:1883`. The device is added with `instance.addDevice(...)`. The broker host always comes from the connection string; a port given there takes precedence over the *Port* property.
    - **Main properties:**
       - *Port* (integer) — Port number for the MQTT broker connection, used only when the connection string carries no port. By default, it is set to *1883*.
-      - *Username* (string) — Username for MQTT broker authentication. By default, it is empty.
-      - *Password* (string) — Password for MQTT broker authentication. By default, it is empty.
+      - *Username* (string) — deprecated: supply the credential through the authentication config instead (see *Authentication* below). By default, it is empty.
+      - *Password* (string) — deprecated: supply the credential through the authentication config instead. By default, it is empty.
       - *ConnectionTimeout* (integer) — Timeout in milliseconds for the initial connection to the MQTT broker. If the connection fails, an exception is thrown. By default, it is set to *3000 ms*.
+   - **Authentication**: the device type supports the *Anonymous* (default) and *UserNamePassword* authentication methods of the openDAQ authentication API. The credentials are supplied with the authentication config of the add-device config (`instance.createAddDeviceConfig(...)`); the module itself takes the credentials of the login parameters only - legacy *Username*/*Password* config values reach it only as the openDAQ module manager converts them into the authentication config. A broker rejecting the credentials fails the device creation at once with `AuthenticationFailedException`, without waiting for the *ConnectionTimeout*.
    - **Connection status**: exposed through the device's connection status container under the *ConfigurationStatus* alias, e.g. `device.getConnectionStatusContainer().getStatus("ConfigurationStatus")`.
 2) **MQTT publisher Function Block (MQTTJSONPublisherFB)**:
    - **Where**: *include/mqtt_streaming_module/mqtt_publisher_fb_impl.h, src/mqtt_publisher_fb_impl.cpp*
@@ -199,6 +200,18 @@ cmake --build build/x64/gcc/debug
 cd build/x64/gcc/debug
 cmake --build .
 ```
+
+#### 5. Run the tests
+
+The tests need a running Mosquitto broker (see [External MQTT tools](#external-mqtt-tools)) with the two listeners the authentication tests use - `1883` (anonymous clients allowed) and `1884` (anonymous clients rejected) - and the test user in its password file. The script below starts such a broker as a daemon; CI uses it too:
+
+```shell
+# --stop-running stops a Mosquitto already holding port 1883 (e.g. the service started after the package install)
+bash tests/broker/start_test_broker.sh --stop-running
+ctest --test-dir build/x64/gcc/debug --output-on-failure
+```
+
+On Windows, use `tests/broker/start_test_broker.ps1 -StopRunning`.
 
 ---
 
