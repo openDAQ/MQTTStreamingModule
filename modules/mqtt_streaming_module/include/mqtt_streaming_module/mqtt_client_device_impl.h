@@ -51,6 +51,8 @@ protected:
     void initConnectionStatus();
     void initProperties(const PropertyObjectPtr& config);
     void readProperties(const PropertyObjectPtr& config);
+
+    /// Throws AuthenticationFailedException when the broker rejected the credentials
     bool waitForConnection(const int timeoutMs);
 
     /// Pushes a ConnectionStatusType value into the device's connection status container.
@@ -65,8 +67,10 @@ protected:
     std::shared_ptr<mqtt::MqttAsyncClient> subscriber;
     Mqtt::Utils::Settings::MqttConnectionSettings connectionSettings;
 
-    std::future<bool> connectedFuture;
-    std::atomic<bool> connectedDone{false};
+    // Resolved by the first outcome of the initial connection: connected, or the credentials rejected
+    std::future<void> connectedFuture;
+    // Whether the outcome of the initial connection is claimed - by the connected callback, or by the connect timeout
+    std::atomic<bool> connectionOutcomeClaimed{false};
     std::unordered_map<std::string, std::string> deviceMap;         // device name -> signal list JSON
     std::mutex componentStatusSync;
 };

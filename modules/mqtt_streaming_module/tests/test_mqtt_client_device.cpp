@@ -199,6 +199,8 @@ TEST_F(MqttDeviceTest, ConnectionStringWithoutPortFallsBackToProperty)
     ASSERT_EQ(device.getInfo().getConnectionString(), "daq.mqtt://127.0.0.1:1883");
 }
 
+#ifdef DAQMODULES_MQTT_SDK_3_40
+
 TEST_F(MqttDeviceTest, ConnectionStringPortBeatsProperty)
 {
     const auto instance = Instance();
@@ -213,6 +215,30 @@ TEST_F(MqttDeviceTest, ConnectionStringPortBeatsProperty)
     ASSERT_EQ(device.getPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT), 1883);
     ASSERT_EQ(device.getInfo().getConnectionString(), "daq.mqtt://127.0.0.1:1883");
 }
+
+#else
+
+TEST_F(MqttDeviceTest, ChangedPortPropertyBeatsConnectionStringPort)
+{
+    const auto instance = Instance();
+    auto config = DaqMqttDeviceConfig();
+    // Points at a port no anonymous client can connect at; the changed property must win, so the add fails.
+    config.setPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT, UNREACHABLE_PORT);
+    config.setPropertyValue(PROPERTY_NAME_CLIENT_CONNECT_TIMEOUT, 500);
+
+    ASSERT_ANY_THROW(instance.addDevice("daq.mqtt://127.0.0.1:1883", config));
+    ASSERT_EQ(instance.getDevices().getCount(), 0u);
+}
+
+TEST_F(MqttDeviceTest, DeviceTypeTransportOptions)
+{
+    const auto options = CreateModule().getAvailableDeviceTypes().get(CLIENT_DEVICE_TYPE_ID).getAvailableTransportOptions();
+    ASSERT_EQ(options.getKeyList(), List<IString>(CLIENT_DEVICE_TRANSPORT_TCP));
+    ASSERT_EQ(options.get(CLIENT_DEVICE_TRANSPORT_TCP).getPort(), DEFAULT_PORT);
+    ASSERT_EQ(options.get(CLIENT_DEVICE_TRANSPORT_TCP).getSecurityMode(), SecurityMode::None);
+}
+
+#endif
 
 TEST_F(MqttDeviceTest, UnknownConnectionStringPrefixThrows)
 {
@@ -240,7 +266,7 @@ TEST_F(MqttDeviceTest, ParseConnectionStringHostname)
 
 TEST_F(MqttDeviceTest, ParseConnectionStringWithoutPort)
 {
-    // Port 0 means "not given"; onCreateDevice then falls back to the Port property.
+    // Port 0 means "not given"; the port then comes from the transport option, on openDAQ 3.40 from the Port property.
     const auto address = MqttStreamingModule::parseConnectionString("daq.mqtt://127.0.0.1");
     ASSERT_EQ(address.host, "127.0.0.1");
     ASSERT_EQ(address.port, 0);
@@ -327,6 +353,11 @@ TEST_F(MqttDeviceTest, DeviceInfoContent)
     ASSERT_EQ(connectionInfo.getProtocolType(), ProtocolType::Unknown);
     ASSERT_EQ(connectionInfo.getConnectionType(), "TCP/IP");
     ASSERT_EQ(connectionInfo.getPort(), DEFAULT_PORT);
+#ifndef DAQMODULES_MQTT_SDK_3_40
+    const auto connectedOptions = connectionInfo.getAvailableTransportOptions();
+    ASSERT_EQ(connectedOptions.getKeyList(), List<IString>(CLIENT_DEVICE_TRANSPORT_TCP));
+    ASSERT_EQ(connectedOptions.get(CLIENT_DEVICE_TRANSPORT_TCP).getPort(), DEFAULT_PORT);
+#endif
     ASSERT_EQ(connectionInfo.getPrefix(), CLIENT_DEVICE_CONN_PREFIX);
     ASSERT_EQ(connectionInfo.getConnectionString(), MqttConnectionString());
     ASSERT_EQ(connectionInfo.getAddresses().getCount(), 1u);
