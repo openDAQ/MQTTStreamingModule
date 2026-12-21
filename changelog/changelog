@@ -1,0 +1,36 @@
+## Features
+
+- [#13](https://github.com/openDAQ/MQTTStreamingModule/pull/13) Add the `Raw` mode of the publisher, which publishes the buffers of signal packets as they are, and the `System time` domain mode of the subscriber and the JSON decoder, which timestamps a message with the local time when it is received. The subscriber processes the received messages on its own thread instead of the Paho receive thread. The MQTT client reads the password from the creation config and no longer keeps it as a property.
+- [#17](https://github.com/openDAQ/MQTTStreamingModule/pull/17) Read nested JSON fields in the JSON decoder through dot-separated paths, such as `data.temperature`.
+- [#19](https://github.com/openDAQ/MQTTStreamingModule/pull/19) Extend the field paths of the JSON decoder with array indexes, such as `sensors[1].temperature`, and with backslash escapes of `.`, `[` and `\` in field names. An array that mixes integers and floating-point values is read as `Float64`.
+- [#21](https://github.com/openDAQ/MQTTStreamingModule/pull/21) Connect to the MQTT broker through the `OpenDAQMQTTDevice` device, added with `addDevice("daq.mqtt://<host>[:<port>]")`, instead of the `MQTTClientFB` function block, and report the connection state as the device's `ConfigurationStatus`. The host comes from the connection string, so the `BrokerAddress` property is removed, and `BrokerPort` is renamed to `Port`. `addFunctionBlock("MQTTClientFB", ...)` no longer works.
+- [#30](https://github.com/openDAQ/MQTTStreamingModule/pull/30) Take the MQTT client's broker credentials from the openDAQ authentication API. The device type declares the `Anonymous` and `UserNamePassword` authentication methods, and a broker that rejects the credentials fails the add at once with `AuthenticationFailedException` instead of waiting out `ConnectionTimeout`. The client's `Username` and `Password` config properties are deprecated; legacy configs keep working, as the module manager converts them into the authentication config.
+- [#31](https://github.com/openDAQ/MQTTStreamingModule/pull/31) Add the `ValueType` property of the JSON decoder, which fixes the sample type of its signal: `Float64`, the default, `Int64`, `UInt64` or `String`; `Auto` follows each message, as before. A value that doesn't fit the type without loss is a parsing error. The subscriber's JSON config takes a `ValueType` per signal. A decoder without a `ValueType`, also one loaded from a configuration saved before, decodes integers as `Float64`.
+- [#32](https://github.com/openDAQ/MQTTStreamingModule/pull/32) Build against openDAQ 3.40 as well, detecting the SDK version at configure time. On 3.40 the device type declares no authentication methods, and the client takes the credentials from the `Username` and `Password` config properties.
+- [#35](https://github.com/openDAQ/MQTTStreamingModule/pull/35) List the `tcp` transport option on the MQTT client device type, and connect at the port that the core passes to `onCreateDevice2`; the connection info names the port the client is connected to. The client's `Port` config property is deprecated: a changed value still sets the port and wins over the connection string, and the add fails when the transport config sets another port. On openDAQ 3.40 the port is taken as before.
+
+## Bug fixes
+
+- [#16](https://github.com/openDAQ/MQTTStreamingModule/pull/16) Update the component status of the subscriber under a lock, and no longer after every processed message.
+- [#19](https://github.com/openDAQ/MQTTStreamingModule/pull/19) Set the `DomainMode` of the JSON decoders that the subscriber creates from its JSON config, which dropped their `DomainKey` and created no domain signal. Read `uint64` array elements as unsigned, as single values are.
+- [#27](https://github.com/openDAQ/MQTTStreamingModule/pull/27) Build the fetched paho.mqtt.c without treating its warnings as errors on GCC and Clang, as on MSVC, fixing the build with glibc 2.43, such as on Ubuntu 26.04.
+- [#30](https://github.com/openDAQ/MQTTStreamingModule/pull/30) Point Paho at the user name and password that the MQTT client keeps, not at copies freed when `setUsernamePasswrod` returns.
+- [#31](https://github.com/openDAQ/MQTTStreamingModule/pull/31) Report an integer above the `Int64` range as a parsing error in the `Auto` value type instead of wrapping it to a negative value. The JSON decoder status names only the actual problem: no "Not all required fields are present" for a field that is present but invalid, and no false size mismatch errors.
+
+## Documentation
+
+## Misc
+
+- [#1](https://github.com/openDAQ/MQTTStreamingModule/pull/1)–[#10](https://github.com/openDAQ/MQTTStreamingModule/pull/10) Project initial version: the MQTT client, publisher, subscriber and JSON decoder function blocks.
+- [#11](https://github.com/openDAQ/MQTTStreamingModule/pull/11) Align the module with the layout of the openDAQ external modules, build it against an installed openDAQ, and use the rapidjson of openDAQ.
+- [#12](https://github.com/openDAQ/MQTTStreamingModule/pull/12) Replace function-local static variables with static inline class members, fixing false positive memory leak reports. Run CI on all build types, and by hand against a chosen openDAQ ref.
+- [#14](https://github.com/openDAQ/MQTTStreamingModule/pull/14) Migrate to opendaq-cmake-utils v1.0.1.
+- [#15](https://github.com/openDAQ/MQTTStreamingModule/pull/15) Run CI through the reusable workflow of openDAQ-CI.
+- [#18](https://github.com/openDAQ/MQTTStreamingModule/pull/18) Pin the Windows CI runner to `windows-2022`, which still has the `Visual Studio 17 2022` generator.
+- [#20](https://github.com/openDAQ/MQTTStreamingModule/pull/20) Bump paho.mqtt.c to v1.3.15.
+- [#22](https://github.com/openDAQ/MQTTStreamingModule/pull/22) Precompiled headers and unity builds through opendaq-cmake-utils v1.1.0.
+- [#23](https://github.com/openDAQ/MQTTStreamingModule/pull/23) Build the module stagings against the openDAQ staging that `opendaq_ref` pins, weekly and by hand. Bump opendaq-cmake-utils to v1.1.1.
+- [#24](https://github.com/openDAQ/MQTTStreamingModule/pull/24) Resolve the openDAQ SDK staging by its image revision and triplet instead of a tag. Bump opendaq-cmake-utils to v1.1.3.
+- [#26](https://github.com/openDAQ/MQTTStreamingModule/pull/26) Wait for the SUBACK before publishing in the MQTT tests, fixing publisher tests that lost the first messages on a busy machine.
+- [#28](https://github.com/openDAQ/MQTTStreamingModule/pull/28) Let the openDAQ bundle stage the module in its own run, and tag the stagings by the identity of the module and core commits. Bump opendaq-cmake-utils to v1.1.4.
+- [#30](https://github.com/openDAQ/MQTTStreamingModule/pull/30) Add the `test_mqtt_client` integration tests, run against a Mosquitto broker that `tests/broker/start_test_broker.sh` and `tests/broker/start_test_broker.ps1` start for CI and developers. Bump opendaq-cmake-utils to v1.1.5.

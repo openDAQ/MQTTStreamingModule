@@ -91,9 +91,31 @@ if (NOT TARGET "${OPENDAQ_SDK_TARGET_NAMESPACE}::${OPENDAQ_SDK_TARGET_NAME}")
     endif()
 endif()
 
+if (${OPENDAQ_SDK_NAME}_FOUND)
+    set(sdk_version "${${OPENDAQ_SDK_NAME}_VERSION}")
+else()
+    set(sdk_version "${OPENDAQ_PACKAGE_VERSION}")
+endif()
+if (NOT sdk_version)
+    message(FATAL_ERROR "Cannot determine the ${OPENDAQ_SDK_NAME} version to build ${REPO_NAME} against")
+endif()
+
+# The authentication API is released in openDAQ 3.50, but the SDK in development already has it and is versioned 3.41.0.
+# TODO: compare with 3.50 instead of 3.41 once openDAQ 3.50 is released.
+if (sdk_version VERSION_LESS 3.41)
+    set(${REPO_OPTION_PREFIX}_SDK_3_40 ON)
+    message(STATUS "Building ${REPO_NAME} against ${OPENDAQ_SDK_NAME} ${sdk_version}: the authentication API needs 3.50 and is disabled")
+else()
+    set(${REPO_OPTION_PREFIX}_SDK_3_40 OFF)
+endif()
+
 add_subdirectory(external)
 add_subdirectory(shared)
 add_subdirectory(modules)
+
+if (${REPO_OPTION_PREFIX}_ENABLE_TESTS)
+    add_subdirectory(tests)
+endif()
 
 if (PROJECT_IS_TOP_LEVEL)
     include(cmake/Packing.cmake)

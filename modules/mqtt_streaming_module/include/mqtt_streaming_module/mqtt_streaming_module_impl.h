@@ -32,6 +32,9 @@ public:
     DevicePtr onCreateDevice(const StringPtr& connectionString,
                              const ComponentPtr& parent,
                              const PropertyObjectPtr& config) override;
+#ifndef DAQMODULES_MQTT_SDK_3_40
+    DevicePtr onCreateDevice2(const ComponentPtr& parent, const ConnectionParamsPtr& params) override;
+#endif
 
     /// Host and port taken from a `daq.mqtt://host[:port]` connection string.
     struct BrokerAddress
@@ -45,6 +48,12 @@ public:
     DAQ_MQTT_STREAM_MODULE_API static StringPtr formatConnectionString(const MqttStreamingModule::BrokerAddress& conParam);
 
 private:
+#ifndef DAQMODULES_MQTT_SDK_3_40
+    // The credentials of the login parameters - none for the "Anonymous" method, "UserName" and "Password" for "UserNamePassword".
+    // Throws CredentialsRequiredException when a required credential is missing, NotSupportedException for any other method.
+    static DictPtr<IString, IString> GetLoginCredentials(const LoginParametersPtr& loginParameters);
+#endif
+
     static DeviceTypePtr createDeviceType();
 
     static PropertyObjectPtr populateDefaultConfig(const PropertyObjectPtr& config);
