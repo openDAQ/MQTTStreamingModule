@@ -230,6 +230,11 @@ TEST_F(MqttDeviceTest, ChangedPortPropertyBeatsConnectionStringPort)
     ASSERT_EQ(instance.getDevices().getCount(), 0u);
 }
 
+TEST_F(MqttDeviceTest, DeviceTypeKind)
+{
+    ASSERT_EQ(CreateModule().getAvailableDeviceTypes().get(CLIENT_DEVICE_TYPE_ID).getDeviceKind(), DeviceKind::Adapter);
+}
+
 TEST_F(MqttDeviceTest, DeviceTypeTransportOptions)
 {
     const auto options = CreateModule().getAvailableDeviceTypes().get(CLIENT_DEVICE_TYPE_ID).getAvailableTransportOptions();

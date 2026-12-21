@@ -335,6 +335,7 @@ DeviceTypePtr MqttClientDeviceImpl::CreateType()
         .setConnectionStringPrefix(CLIENT_DEVICE_CONN_PREFIX)
         .setDefaultConfig(CreateDefaultConfig())
 #ifndef DAQMODULES_MQTT_SDK_3_40
+        .setDeviceKind(DeviceKind::Adapter)
         .addAuthenticationMethod(StandardAnonymousAuthenticationMethod())
         .addAuthenticationMethod(StandardUserNamePasswordAuthenticationMethod())
         .setAvailableTransportOptions(DefaultTransportOptions())
