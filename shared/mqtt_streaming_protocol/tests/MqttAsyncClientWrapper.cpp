@@ -136,8 +136,9 @@ bool MqttAsyncClientWrapper::subscribe(const std::string& topic, int qos)
     if (!status.success)
         return false;
     subscribedTopics.push_back(topic);
-    // The broker drops messages published before it has processed the subscription
-    return instance->waitForCompletion(status.token, successTimeout).success;
+    // The broker drops messages published before it has processed the subscription. It confirms this message afterwards.
+    // waitForCompletion only waits for the sending.
+    return publishMsg(topic + "/subscribed", "");
 }
 
 void MqttAsyncClientWrapper::expectMsgs(const std::string& topic,
