@@ -133,6 +133,63 @@ class MqttSubscriberFbTest : public testing::Test, public DaqTestHelper, public 
 {
 };
 
+class MqttSubscriberFbSharedTopicTest : public MqttSubscriberFbTest
+{
+protected:
+    using Messages = std::vector<std::string>;
+
+    struct PreviewFb
+    {
+        daq::FunctionBlockPtr fb;
+        daq::PacketReaderPtr reader;
+    };
+
+    const std::string topic = buildTopicName();
+    const std::string otherTopic = buildTopicName("Other");
+    MqttAsyncClientWrapper publisher{"testPublisherId"};
+
+    void SetUp() override
+    {
+        StartUp();
+        ASSERT_TRUE(publisher.connect("127.0.0.1"));
+        // The broker sends the retained message of the topic for each new subscription.
+        ASSERT_TRUE(publisher.publishMsg(topic, topic, true));
+        ASSERT_TRUE(publisher.publishMsg(otherTopic, otherTopic, true));
+    }
+
+    void TearDown() override
+    {
+        EXPECT_TRUE(publisher.removeRetainedTopic(topic));
+        EXPECT_TRUE(publisher.removeRetainedTopic(otherTopic));
+    }
+
+    PreviewFb addFb()
+    {
+        const auto fb = AddSubFb();
+        fb.setPropertyValue(PROPERTY_NAME_SUB_PREVIEW_SIGNAL, True);
+        const auto reader = daq::PacketReader(fb.getSignals()[0]);
+        fb.setPropertyValue(PROPERTY_NAME_SUB_TOPIC, topic);
+        EXPECT_EQ(readUntil(reader, topic), Messages{topic});
+        return {fb, reader};
+    }
+
+    // Returns the received messages up to `last`. Gives up after 2 s without it.
+    static Messages readUntil(const daq::PacketReaderPtr& reader, const std::string& last)
+    {
+        Messages messages;
+        helper::utils::Timer timer(2000);
+        while ((messages.empty() || messages.back() != last) && !timer.expired())
+        {
+            const auto packet = reader.read();
+            if (!packet.assigned())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            else if (const auto dataPacket = packet.asPtrOrNull<IDataPacket>(); dataPacket.assigned())
+                messages.emplace_back(static_cast<const char*>(dataPacket.getData()), dataPacket.getDataSize());
+        }
+        return messages;
+    }
+};
+
 class MqttSubscriberFbTopicPTest : public ::testing::TestWithParam<std::pair<std::string, bool>>,
                              public DaqTestHelper,
                              public MqttSubscriberFbHelper
@@ -777,6 +834,56 @@ TEST_F(MqttSubscriberFbTest, DataTimeoutSetWithoutMessages)
     // Clears the "Waiting for data" status of the new subscription. Only the timeout can set it again.
     createDomainDataPacket(fb, 0);
     ASSERT_TRUE(waitStatusChange(1500, fb, Enumeration("ComponentStatusType", "Warning", daqInstance.getContext().getTypeManager())));
+}
+
+TEST_F(MqttSubscriberFbSharedTopicTest, BothFbsGetMessages)
+{
+    const auto fb0 = addFb();
+    const auto fb1 = addFb();
+
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    // The subscription of the second FB also brings the retained message to the first one.
+    EXPECT_EQ(readUntil(fb0.reader, "1"), (Messages{topic, "1"}));
+    EXPECT_EQ(readUntil(fb1.reader, "1"), Messages{"1"});
+}
+
+TEST_F(MqttSubscriberFbSharedTopicTest, FirstFbRemoved)
+{
+    const auto fb0 = addFb();
+    const auto fb1 = addFb();
+
+    mqttDevice.removeFunctionBlock(fb0.fb);
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    EXPECT_EQ(readUntil(fb1.reader, "1"), Messages{"1"});
+}
+
+TEST_F(MqttSubscriberFbSharedTopicTest, SecondFbRemoved)
+{
+    const auto fb0 = addFb();
+    const auto fb1 = addFb();
+
+    mqttDevice.removeFunctionBlock(fb1.fb);
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    EXPECT_EQ(readUntil(fb0.reader, "1"), (Messages{topic, "1"}));
+}
+
+TEST_F(MqttSubscriberFbSharedTopicTest, FbChangesTopic)
+{
+    const auto fb0 = addFb();
+    const auto fb1 = addFb();
+
+    fb1.fb.setPropertyValue(PROPERTY_NAME_SUB_TOPIC, otherTopic);
+    EXPECT_EQ(readUntil(fb1.reader, otherTopic), Messages{otherTopic});
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    ASSERT_TRUE(publisher.publishMsg(otherTopic, "2"));
+    EXPECT_EQ(readUntil(fb0.reader, "1"), (Messages{topic, "1"}));
+    EXPECT_EQ(readUntil(fb1.reader, "2"), Messages{"2"});
+
+    fb1.fb.setPropertyValue(PROPERTY_NAME_SUB_TOPIC, topic);
+    EXPECT_EQ(readUntil(fb1.reader, topic), Messages{topic});
+    ASSERT_TRUE(publisher.publishMsg(topic, "3"));
+    EXPECT_EQ(readUntil(fb0.reader, "3"), (Messages{topic, "3"}));
+    EXPECT_EQ(readUntil(fb1.reader, "3"), Messages{"3"});
 }
 
 TEST_F(MqttSubscriberFbTest, CheckRawFbFullDataTransfer)
