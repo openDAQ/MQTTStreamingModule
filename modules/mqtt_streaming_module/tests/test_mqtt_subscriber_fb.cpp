@@ -9,6 +9,10 @@
 #include <testutils/testutils.h>
 #include "MqttAsyncClientWrapper.h"
 #include <mqtt_streaming_helper/timer.h>
+#include <ctime>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace daq;
 using namespace daq::modules::mqtt_streaming_module;
@@ -107,6 +111,21 @@ public:
         }
         return result;
 
+    }
+
+    // Processor time of all threads of the process
+    static int64_t getProcessorTimeMs()
+    {
+#ifdef _WIN32
+        // clock() returns the elapsed time on Windows
+        FILETIME creation, exit, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user);
+        const auto toMs = [](const FILETIME& time)
+        { return static_cast<int64_t>((static_cast<uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime) / 10'000); };
+        return toMs(kernel) + toMs(user);
+#else
+        return static_cast<int64_t>(std::clock()) * 1000 / CLOCKS_PER_SEC;
+#endif
     }
 };
 
@@ -740,6 +759,25 @@ TEST_F(MqttSubscriberFbTest, WaitingData)
     EXPECT_NE(rawFB.getStatusContainer().getStatusMessage("ComponentStatus").toStdString().find("Data has been received"), std::string::npos);
 }
 
+TEST_F(MqttSubscriberFbTest, NoProcessorLoadWithoutMessages)
+{
+    CreateSubFB(buildTopicName());
+
+    const auto start = getProcessorTimeMs();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_LT(getProcessorTimeMs() - start, 100);
+}
+
+TEST_F(MqttSubscriberFbTest, DataTimeoutSetWithoutMessages)
+{
+    StartUp();
+    const auto fb = AddSubFb(buildTopicName());
+    fb.setPropertyValue(PROPERTY_NAME_SUB_DATA_TIMEOUT, 200);
+
+    // Clears the "Waiting for data" status of the new subscription. Only the timeout can set it again.
+    createDomainDataPacket(fb, 0);
+    ASSERT_TRUE(waitStatusChange(1500, fb, Enumeration("ComponentStatusType", "Warning", daqInstance.getContext().getTypeManager())));
+}
 
 TEST_F(MqttSubscriberFbTest, CheckRawFbFullDataTransfer)
 {

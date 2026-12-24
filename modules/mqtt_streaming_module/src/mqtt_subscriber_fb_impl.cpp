@@ -85,7 +85,10 @@ void MqttSubscriberFbImpl::startProcessingThread()
 
 void MqttSubscriberFbImpl::stopProcessingThread()
 {
-    processingRunning = false;
+    {
+        std::scoped_lock lock(queueMutex);
+        processingRunning = false;
+    }
     queueCv.notify_all();
     if (processingThread.joinable())
         processingThread.join();
@@ -416,7 +419,10 @@ void MqttSubscriberFbImpl::propertyChanged()
     }
     updateStatuses();
 
-    forceProcessing = true;
+    {
+        std::scoped_lock lock(queueMutex);
+        forceProcessing = true;
+    }
     queueCv.notify_one();
 }
 
@@ -534,15 +540,17 @@ void MqttSubscriberFbImpl::processingLoop()
         std::queue<std::pair<mqtt::MqttMessage, uint64_t>> localQueue;
         {
             std::unique_lock<std::mutex> lock(queueMutex);
-            queueCv.wait_for(lock, std::chrono::milliseconds(interval > 0 ? interval : DEFAULT_SUB_DATA_TIMEOUT), check);
+            if (interval > 0)
+                queueCv.wait_for(lock, std::chrono::milliseconds(interval), check);
+            else
+                queueCv.wait(lock, check);
 
             if (!processingRunning)
                 break;
 
+            forceProcessing = false;
             std::swap(localQueue, messageQueue);
         }
-
-        forceProcessing = false;
 
         bool hasRelevantMessage = false;
         if (!localQueue.empty())

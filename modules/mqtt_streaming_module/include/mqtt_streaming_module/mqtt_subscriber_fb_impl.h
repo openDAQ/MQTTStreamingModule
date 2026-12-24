@@ -80,6 +80,7 @@ protected:
     utils::Error dataAcqStatus;
 
     std::thread processingThread;
+    // Both flags are set under `queueMutex`. The waiting thread could miss a change otherwise.
     std::atomic<bool> processingRunning{false};
     std::atomic<bool> forceProcessing{false};
     std::queue<std::pair<mqtt::MqttMessage, uint64_t>> messageQueue;
