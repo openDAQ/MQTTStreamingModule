@@ -1,9 +1,14 @@
+#include "MqttAsyncClientWrapper.h"
 #include "test_daq_test_helper.h"
 #include <coreobjects/property_factory.h>
 #include <coreobjects/property_object_factory.h>
 #include <gtest/gtest.h>
+#include <mqtt_streaming_helper/timer.h>
 #include <mqtt_streaming_module/constants.h>
 #include <mqtt_streaming_module/mqtt_streaming_module_impl.h>
+#include <opendaq/data_packet_ptr.h>
+#include <opendaq/device_info_factory.h>
+#include <opendaq/reader_factory.h>
 #include <testutils/testutils.h>
 
 using namespace daq;
@@ -149,6 +154,47 @@ TEST_F(MqttDeviceTest, CreatingSeveralMqttDevices)
     ASSERT_EQ(anotherDevice.getStatusContainer().getStatus("ComponentStatus"),
               Enumeration("ComponentStatusType", "Ok", instance.getContext().getTypeManager()));
     ASSERT_EQ(instance.getDevices().getCount(), 2u);
+}
+
+TEST_F(MqttDeviceTest, SameGlobalIdInTwoInstances)
+{
+    const std::string topic = "test/topic/SameGlobalIdInTwoInstances";
+    const std::vector<std::string> sent{"1", "2", "3", "4", "5"};
+
+    // The same program on two PCs
+    std::vector<InstancePtr> instances;
+    std::vector<PacketReaderPtr> readers;
+    for (const auto serialNumber : {"SN1", "SN2"})
+    {
+        const auto info = DeviceInfo("");
+        info.setSerialNumber(serialNumber);
+        const auto instance = InstanceBuilder().setDefaultRootDeviceLocalId("SameRootId").setDefaultRootDeviceInfo(info).build();
+        const auto device = instance.addDevice(MqttConnectionString());
+
+        const auto config = device.getAvailableFunctionBlockTypes().get(SUB_FB_NAME).createDefaultConfig();
+        config.setPropertyValue(PROPERTY_NAME_SUB_TOPIC, topic);
+        config.setPropertyValue(PROPERTY_NAME_SUB_PREVIEW_SIGNAL, True);
+        readers.push_back(PacketReader(device.addFunctionBlock(SUB_FB_NAME, config).getSignals()[0]));
+        instances.push_back(instance);
+    }
+    ASSERT_EQ(instances[0].getDevices()[0].getGlobalId(), instances[1].getDevices()[0].getGlobalId());
+
+    MqttAsyncClientWrapper publisher("SameGlobalIdInTwoInstances_ClientId");
+    ASSERT_TRUE(publisher.connect("127.0.0.1"));
+    for (const auto& message : sent)
+        ASSERT_TRUE(publisher.publishMsg(topic, message));
+
+    for (const auto& reader : readers)
+    {
+        std::vector<std::string> received;
+        helper::utils::Timer timer(3000);
+        while (received.size() < sent.size() && !timer.expired())
+        {
+            if (const auto packet = reader.read().asPtrOrNull<IDataPacket>(); packet.assigned())
+                received.emplace_back(static_cast<const char*>(packet.getData()), packet.getDataSize());
+        }
+        EXPECT_EQ(received, sent);
+    }
 }
 
 TEST_F(MqttDeviceTest, RemovingMqttDevice)
