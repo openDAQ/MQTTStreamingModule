@@ -19,6 +19,46 @@ protected:
     std::string buildTopicName() {
         return std::string("test/topic/") + std::string(::testing::UnitTest::GetInstance()->current_test_info()->name());
     }
+
+    // Unfinished messages of an earlier run would take places in the session kept by the broker.
+    bool connectWithNewSession()
+    {
+        MqttAsyncClientWrapper cleaner(clientId);
+        cleaner.instance = std::make_unique<MqttAsyncClient>("", "", true);
+        return cleaner.connect("127.0.0.1") && cleaner.disconnect() && connect("127.0.0.1", clientId);
+    }
+
+    static std::vector<std::vector<uint8_t>> buildMessages(int count)
+    {
+        std::vector<std::vector<uint8_t>> messages;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto text = std::to_string(i);
+            messages.emplace_back(text.begin(), text.end());
+        }
+        return messages;
+    }
+};
+
+struct ExpectedMessages
+{
+    ExpectedMessages(const std::string& topic, const std::vector<std::vector<uint8_t>>& messages, int qos)
+        : subscriber("subscriber_" + topic)
+    {
+        subscriber.expectRawMsgsBinaryData(topic, messages, promise, done);
+        subscribed = subscriber.connect("127.0.0.1") && subscriber.subscribe(topic, qos);
+    }
+
+    bool arrived(milliseconds timeout)
+    {
+        return future.wait_for(timeout) == std::future_status::ready;
+    }
+
+    std::promise<bool> promise;
+    std::future<bool> future = promise.get_future();
+    std::atomic<bool> done{false};
+    MqttAsyncClientWrapper subscriber;
+    bool subscribed = false;
 };
 
 using JsonTimestampParsingIntPTest = ::testing::TestWithParam<std::pair<uint64_t, uint64_t>>;
@@ -271,6 +311,52 @@ TEST_F(MqttStreamingProtocolTest, PublishingWithReceivingControl)
 
     auto receivedMsg = receivedFuture.get();
     ASSERT_TRUE(receivedMsg == msg);
+}
+
+TEST_F(MqttStreamingProtocolTest, PublishingBurstWithQos2)
+{
+    const std::string topic = buildTopicName();
+    auto messages = buildMessages(500);
+    ExpectedMessages expected(topic, messages, 2);
+    ASSERT_TRUE(expected.subscribed);
+    ASSERT_TRUE(connectWithNewSession());
+
+    for (auto& message : messages)
+        ASSERT_TRUE(instance->publish(topic, message.data(), message.size(), 2).success);
+
+    ASSERT_TRUE(expected.arrived(milliseconds(successTimeout)));
+}
+
+TEST_F(MqttStreamingProtocolTest, PublishingQos1DuringBurstWithQos2)
+{
+    const std::string topic = buildTopicName();
+    auto messages = buildMessages(500);
+    ExpectedMessages expected(topic, messages, 1);
+    ASSERT_TRUE(expected.subscribed);
+    ASSERT_TRUE(connectWithNewSession());
+
+    for (auto& message : messages)
+    {
+        ASSERT_TRUE(instance->publish(topic + "/qos2", message.data(), message.size(), 2).success);
+        ASSERT_TRUE(instance->publish(topic, message.data(), message.size(), 1).success);
+    }
+
+    ASSERT_TRUE(expected.arrived(milliseconds(successTimeout)));
+}
+
+TEST_F(MqttStreamingProtocolTest, DisconnectingAfterBurstWithQos2)
+{
+    const std::string topic = buildTopicName();
+    auto messages = buildMessages(500);
+    ExpectedMessages expected(topic, messages, 2);
+    ASSERT_TRUE(expected.subscribed);
+    ASSERT_TRUE(connectWithNewSession());
+
+    for (auto& message : messages)
+        ASSERT_TRUE(instance->publish(topic, message.data(), message.size(), 2).success);
+    ASSERT_TRUE(instance->syncDisconnect(successTimeout));
+
+    ASSERT_TRUE(expected.arrived(milliseconds(successTimeout)));
 }
 
 TEST_F(MqttStreamingProtocolTest, PublishingWithoutConnection)

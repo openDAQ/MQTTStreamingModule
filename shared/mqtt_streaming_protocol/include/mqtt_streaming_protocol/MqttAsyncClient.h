@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -66,6 +67,7 @@ public:
     CmdResultWithToken disconnect();
     bool syncDisconnect(int timeoutMs);
 
+    // The token is 0 for a waiting message with QoS 2.
     CmdResultWithToken publish(const std::string &topic,
                  void *data,
                  size_t dataLen,
@@ -119,6 +121,14 @@ private:
 
     std::recursive_mutex cbMtx;
 
+    // By default Mosquitto drops messages with QoS 1 and 2 after 20 unfinished ones with QoS 2. It confirms them anyway.
+    // One place stays free for QoS 1 and one for a failed message repeated by Paho after a reconnection.
+    static constexpr int MAX_UNFINISHED_QOS2 = 18;
+    std::atomic<int> unfinishedQos2{0};
+    std::mutex waitingQos2Mtx;
+    std::deque<MqttMessage> waitingQos2;
+    std::atomic<int> sendWaitingQos2Calls{0};
+
     std::function<void(int, std::string)> onConnectedCb;
     std::function<void(int, bool)> onSentCb;
     std::function<void(int, bool)> onUnsubscribeCb;
@@ -130,6 +140,10 @@ private:
     std::unordered_map<std::string, std::function<MsgArrivedCb_type>> onMsgArrivedCbs;
 
     std::scoped_lock<std::recursive_mutex> getCbLock();
+    void destroyClient();
+    int send(const std::string& topic, const void* data, size_t dataLen, int qos, bool retained, int& token);
+    bool hasUnfinishedQos2();
+    void sendWaitingQos2();
 
     static void onDeliveryCompleted(void *context, MQTTAsync_token token);
     static void onConnected(void *context, char *cause);
@@ -140,6 +154,8 @@ private:
                             MQTTAsync_message *message);
     static void onSendSuccess(void *context, MQTTAsync_successData *data);
     static void onSendFailure(void *context, MQTTAsync_failureData *data);
+    static void onQos2SendSuccess(void *context, MQTTAsync_successData *data);
+    static void onQos2SendFailure(void *context, MQTTAsync_failureData *data);
     static void onConnectSuccess(void *context, MQTTAsync_successData *data);
     static void onConnectFailure(void *context, MQTTAsync_failureData *data);
     static void onDisconnectSuccess(void *context, MQTTAsync_successData *data);
