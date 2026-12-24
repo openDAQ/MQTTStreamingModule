@@ -30,6 +30,17 @@ static DictPtr<IString, ITransportOption> DefaultTransportOptions()
 
 #endif
 
+static std::string getRootSerialNumber(ComponentPtr component)
+{
+    while (component.assigned() && component.getParent().assigned())
+        component = component.getParent();
+
+    const auto rootDevice = component.asPtrOrNull<IDevice>();
+    const auto rootInfo = rootDevice.assigned() ? rootDevice.getInfo() : nullptr;
+    const auto serialNumber = rootInfo.assigned() ? rootInfo.getSerialNumber() : nullptr;
+    return serialNumber.assigned() ? serialNumber.toStdString() : "";
+}
+
 MqttClientDeviceImpl::MqttClientDeviceImpl(const ContextPtr& ctx,
                                            const ComponentPtr& parent,
                                            const StringPtr& localId,
@@ -48,6 +59,8 @@ MqttClientDeviceImpl::MqttClientDeviceImpl(const ContextPtr& ctx,
     initProperties(config);
 
     connectionSettings.mqttUrl = brokerHost;
+    // Global ids repeat on other PCs and a broker keeps only one connection per client id
+    connectionSettings.clientId = getRootSerialNumber(parent) + globalId.toStdString();
 
     initNestedFbTypes();
     initMqttSubscriber();
@@ -204,7 +217,6 @@ void MqttClientDeviceImpl::readProperties(const PropertyObjectPtr& config)
     connectionSettings.port = config.getPropertyValue(PROPERTY_NAME_CLIENT_BROKER_PORT).asPtr<IInteger>();
     connectionSettings.username = config.getPropertyValue(PROPERTY_NAME_CLIENT_USERNAME).asPtr<IString>().toStdString();
     connectionSettings.password = config.getPropertyValue(PROPERTY_NAME_CLIENT_PASSWORD).asPtr<IString>().toStdString();
-    connectionSettings.clientId = globalId.toStdString();
 
     connectTimeout = config.getPropertyValue(PROPERTY_NAME_CLIENT_CONNECT_TIMEOUT);
 }
