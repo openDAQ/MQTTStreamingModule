@@ -16,6 +16,7 @@
 - [#27](https://github.com/openDAQ/MQTTStreamingModule/pull/27) Build the fetched paho.mqtt.c without treating its warnings as errors on GCC and Clang, as on MSVC, fixing the build with glibc 2.43, such as on Ubuntu 26.04.
 - [#30](https://github.com/openDAQ/MQTTStreamingModule/pull/30) Point Paho at the user name and password that the MQTT client keeps, not at copies freed when `setUsernamePasswrod` returns.
 - [#31](https://github.com/openDAQ/MQTTStreamingModule/pull/31) Report an integer above the `Int64` range as a parsing error in the `Auto` value type instead of wrapping it to a negative value. The JSON decoder status names only the actual problem: no "Not all required fields are present" for a field that is present but invalid, and no false size mismatch errors.
+- [#38](https://github.com/openDAQ/MQTTStreamingModule/pull/38) Put the serial number of the root device in front of the MQTT client ID. The same application on two PCs no longer disconnects itself at a shared broker. Access rules for the old client ID need a change.
 
 ## Documentation
 
