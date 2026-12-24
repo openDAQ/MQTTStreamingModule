@@ -2,7 +2,10 @@ opendaq_set_cmake_folder_context(TARGET_FOLDER_NAME)
 
 set(PAHO_HIGH_PERFORMANCE OFF CACHE BOOL "Enable PAHO High performance" FORCE)
 
-set(PAHO_WITH_SSL ${${REPO_OPTION_PREFIX}_ENABLE_SSL} CACHE BOOL "Enable SSL support" FORCE)
+# Never switched off here: another module that shares this Paho may need SSL.
+if(${REPO_OPTION_PREFIX}_ENABLE_SSL)
+    set(PAHO_WITH_SSL ON CACHE BOOL "Enable SSL support" FORCE)
+endif()
 
 set(PAHO_BUILD_STATIC ON CACHE BOOL "Build static paho library" FORCE)
 set(PAHO_BUILD_SHARED OFF CACHE BOOL "Build dynamic paho library" FORCE)

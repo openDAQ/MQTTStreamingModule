@@ -43,7 +43,7 @@ target_include_directories(${LIB_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_
                                               ${Boost_INCLUDE_DIRS}
 )
 
-if(PAHO_WITH_SSL)
+if(${REPO_OPTION_PREFIX}_ENABLE_SSL)
 	set(PAHO_LIB paho-mqtt3as)
 else()
 	set(PAHO_LIB paho-mqtt3a)
