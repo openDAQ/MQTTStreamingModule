@@ -18,14 +18,12 @@ set(OPENDAQ_ALWAYS_FETCH_PAHO_MQTT_C ON CACHE BOOL "" FORCE)
 
 opendaq_dependency(
     NAME                paho_mqtt_c
-    REQUIRED_VERSION    1.3.15
+    REQUIRED_VERSION    1.3.17
     GIT_REPOSITORY      https://github.com/eclipse/paho.mqtt.c.git
-    GIT_REF             v1.3.15
+    GIT_REF             v1.3.17
 )
 
 if (paho_mqtt_c_FETCHED)
-    
-
     foreach(tgt
         paho-mqtt3a
         paho-mqtt3a-static
