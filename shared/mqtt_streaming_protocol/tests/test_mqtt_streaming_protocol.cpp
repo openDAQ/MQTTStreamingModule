@@ -273,6 +273,68 @@ TEST_F(MqttStreamingProtocolTest, PublishingWithReceivingControl)
     ASSERT_TRUE(receivedMsg == msg);
 }
 
+TEST_F(MqttStreamingProtocolTest, SharedSubscriptionQos)
+{
+    ASSERT_TRUE(connect("127.0.0.1", clientId));
+
+    const MqttMessage msg(buildTopicName(), {'1'}, 2, false);
+    const int qos[2]{2, 0};
+    std::promise<MqttMessage> receivedPromises[2];
+    for (const int i : {0, 1})
+    {
+        auto cb = [promise = &receivedPromises[i]](const MqttAsyncClient&, MqttMessage& receivedMsg) { promise->set_value(receivedMsg); };
+        ASSERT_TRUE(instance->addSubscription(msg.getTopic(), qos[i], &receivedPromises[i], cb).success);
+    }
+    ASSERT_TRUE(publishMsg(msg));
+
+    for (auto& promise : receivedPromises)
+    {
+        auto future = promise.get_future();
+        ASSERT_EQ(future.wait_for(milliseconds(successTimeout)), std::future_status::ready);
+        EXPECT_EQ(future.get().getQos(), 2);
+        ASSERT_TRUE(instance->removeSubscription(msg.getTopic(), &promise).success);
+    }
+}
+
+TEST_F(MqttStreamingProtocolTest, SharedSubscriptionRemoved)
+{
+    ASSERT_TRUE(connect("127.0.0.1", clientId));
+
+    const std::string topic = buildTopicName();
+    const std::string lastTopic = topic + "/last";
+    std::vector<std::string> received;
+    std::promise<void> lastPromise;
+    instance->setMessageArrivedCb(
+        [&](const MqttAsyncClient&, MqttMessage& msg)
+        {
+            received.push_back(msg.toString());
+            if (msg.getTopic() == lastTopic)
+                lastPromise.set_value();
+        });
+    ASSERT_TRUE(subscribe(lastTopic, 1));
+
+    const int owners[2]{};
+    const auto cb = [](const MqttAsyncClient&, MqttMessage&) {};
+    ASSERT_TRUE(instance->addSubscription(topic, 1, &owners[0], cb).success);
+    ASSERT_TRUE(instance->addSubscription(topic, 1, &owners[1], cb).success);
+
+    auto result = instance->removeSubscription(topic, &owners[0]);
+    ASSERT_TRUE(result.success);
+    EXPECT_EQ(result.token, 0);
+    ASSERT_TRUE(publishMsg(topic, "1"));
+
+    result = instance->removeSubscription(topic, &owners[1]);
+    ASSERT_TRUE(result.success);
+    EXPECT_NE(result.token, 0);
+    ASSERT_TRUE(publishMsg(topic, "2"));
+
+    // The broker keeps the order of the messages. This one arrives last.
+    ASSERT_TRUE(publishMsg(lastTopic, "3"));
+    ASSERT_EQ(lastPromise.get_future().wait_for(milliseconds(successTimeout)), std::future_status::ready);
+    instance->setMessageArrivedCb(nullptr);
+    EXPECT_EQ(received, (std::vector<std::string>{"1", "3"}));
+}
+
 TEST_F(MqttStreamingProtocolTest, PublishingWithoutConnection)
 {
     const std::string topic = buildTopicName();

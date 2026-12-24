@@ -1,4 +1,5 @@
 #include "mqtt_streaming_protocol/MqttAsyncClient.h"
+#include <algorithm>
 #include <future>
 
 namespace mqtt
@@ -246,6 +247,37 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::waitForCompletion(int token
     return CmdResultWithToken(rc == MQTTASYNC_SUCCESS, MQTTAsync_strerror(rc));
 }
 
+MqttAsyncClient::CmdResultWithToken MqttAsyncClient::addSubscription(const std::string& topic,
+                                                                     int qos,
+                                                                     const void* owner,
+                                                                     std::function<MsgArrivedCb_type> cb)
+{
+    auto subscriptionLock = std::scoped_lock(subscriptionMtx);
+    {
+        auto lock = getCbLock();
+        auto& owners = subscriptions[topic];
+        owners[owner] = {qos, std::move(cb)};
+        for (const auto& entry : owners)
+            qos = std::max(qos, entry.second.qos);
+    }
+    // Subscribing to a subscribed topic makes the broker send the retained message again. The new owner needs it.
+    return subscribe(topic, qos);
+}
+
+MqttAsyncClient::CmdResultWithToken MqttAsyncClient::removeSubscription(const std::string& topic, const void* owner)
+{
+    auto subscriptionLock = std::scoped_lock(subscriptionMtx);
+    {
+        auto lock = getCbLock();
+        auto& owners = subscriptions[topic];
+        owners.erase(owner);
+        if (!owners.empty())
+            return CmdResultWithToken(true);
+        subscriptions.erase(topic);
+    }
+    return unsubscribe(topic);
+}
+
 void MqttAsyncClient::setServerURL(std::string serverUrl)
 {
     if (serverUrl != "")
@@ -310,7 +342,8 @@ int MqttAsyncClient::onMsgArrived(void* context, char* topicName, int /*topicLen
         {
             auto lock = client->getCbLock();
             auto it = (topicName != nullptr) ? client->onMsgArrivedCbs.find(topicName) : client->onMsgArrivedCbs.end();
-            if (client->onMsgArrivedCmnCb || it != client->onMsgArrivedCbs.end())
+            auto subIt = (topicName != nullptr) ? client->subscriptions.find(topicName) : client->subscriptions.end();
+            if (client->onMsgArrivedCmnCb || it != client->onMsgArrivedCbs.end() || subIt != client->subscriptions.end())
             {
                 mqtt::MqttMessage msg;
                 msg.setTopic(topicName);
@@ -321,6 +354,11 @@ int MqttAsyncClient::onMsgArrived(void* context, char* topicName, int /*topicLen
                     client->onMsgArrivedCmnCb(*client, msg);
                 if (it != client->onMsgArrivedCbs.end() && it->second)
                     it->second(*client, msg);
+                if (subIt != client->subscriptions.end())
+                {
+                    for (const auto& entry : subIt->second)
+                        entry.second.cb(*client, msg);
+                }
             }
         }
     }

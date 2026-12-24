@@ -75,6 +75,10 @@ public:
     CmdResultWithToken subscribe(std::string topic, int qos);
     CmdResultWithToken unsubscribe(std::string topic);
     CmdResultWithToken unsubscribe(const std::vector<std::string>& topics);
+    // Owners of the same topic share one subscription at the broker. It has their highest QoS and ends with the last owner.
+    CmdResultWithToken addSubscription(const std::string& topic, int qos, const void* owner, std::function<MsgArrivedCb_type> cb);
+    // The token is 0 for a topic with other owners.
+    CmdResultWithToken removeSubscription(const std::string& topic, const void* owner);
     CmdResultWithToken waitForCompletion(int token, unsigned long toutMs);
 
     /// Called with the result of connecting: on every successful (re)connection, with the code MQTTASYNC_SUCCESS;
@@ -105,6 +109,12 @@ public:
     static std::string connectFailureCodeToString(int code);
 
 private:
+    struct Subscription
+    {
+        int qos;
+        std::function<MsgArrivedCb_type> cb;
+    };
+
     std::string serverUrl;
     std::string clientId;
     std::string username;
@@ -117,6 +127,9 @@ private:
     MQTTAsync_disconnectOptions disconnOpts;
     MQTTAsync_createOptions createOpts;
 
+    // Keeps the changes of `subscriptions` and the commands to the broker in the same order.
+    // `cbMtx` could cause a deadlock: Paho holds its own lock during the callbacks and needs it for the commands.
+    std::mutex subscriptionMtx;
     std::recursive_mutex cbMtx;
 
     std::function<void(int, std::string)> onConnectedCb;
@@ -128,6 +141,7 @@ private:
     std::function<void(int)> onDeliveryCompletedCb;
     std::function<MsgArrivedCb_type> onMsgArrivedCmnCb;
     std::unordered_map<std::string, std::function<MsgArrivedCb_type>> onMsgArrivedCbs;
+    std::unordered_map<std::string, std::unordered_map<const void*, Subscription>> subscriptions;
 
     std::scoped_lock<std::recursive_mutex> getCbLock();
 

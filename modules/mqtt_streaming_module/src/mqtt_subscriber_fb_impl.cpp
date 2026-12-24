@@ -85,7 +85,10 @@ void MqttSubscriberFbImpl::startProcessingThread()
 
 void MqttSubscriberFbImpl::stopProcessingThread()
 {
-    processingRunning = false;
+    {
+        std::scoped_lock lock(queueMutex);
+        processingRunning = false;
+    }
     queueCv.notify_all();
     if (processingThread.joinable())
         processingThread.join();
@@ -416,7 +419,10 @@ void MqttSubscriberFbImpl::propertyChanged()
     }
     updateStatuses();
 
-    forceProcessing = true;
+    {
+        std::scoped_lock lock(queueMutex);
+        forceProcessing = true;
+    }
     queueCv.notify_one();
 }
 
@@ -534,15 +540,17 @@ void MqttSubscriberFbImpl::processingLoop()
         std::queue<std::pair<mqtt::MqttMessage, uint64_t>> localQueue;
         {
             std::unique_lock<std::mutex> lock(queueMutex);
-            queueCv.wait_for(lock, std::chrono::milliseconds(interval > 0 ? interval : DEFAULT_SUB_DATA_TIMEOUT), check);
+            if (interval > 0)
+                queueCv.wait_for(lock, std::chrono::milliseconds(interval), check);
+            else
+                queueCv.wait(lock, check);
 
             if (!processingRunning)
                 break;
 
+            forceProcessing = false;
             std::swap(localQueue, messageQueue);
         }
-
-        forceProcessing = false;
 
         bool hasRelevantMessage = false;
         if (!localQueue.empty())
@@ -700,8 +708,7 @@ mqtt::CmdResult MqttSubscriberFbImpl::subscribeToTopic()
         if (!topic.empty())
         {
             LOG_I("Trying to subscribe to the topic : {}", topic);
-            subscriber->setMessageArrivedCb(topic, lambda);
-            if (auto subRes = subscriber->subscribe(topic, qos); subRes.success == false)
+            if (auto subRes = subscriber->addSubscription(topic, qos, this, lambda); subRes.success == false)
             {
                 LOG_W("Failed to subscribe to the topic: \"{}\"; reason: {}", topic, subRes.msg);
                 subscriptionErr.set(std::string("Some topics failed to subscribe! The reason: ") + subRes.msg);
@@ -709,7 +716,7 @@ mqtt::CmdResult MqttSubscriberFbImpl::subscribeToTopic()
             }
             else
             {
-                // subscriber->subscribe(...) is asynchronous. It puts command in queue and returns immediately.
+                // subscriber->addSubscription(...) is asynchronous. It puts command in queue and returns immediately.
                 LOG_D("Trying to subscribe to the topic: {}", topic);
                 dataAcqStatus.set("Waiting for data for the topic: " + topic);
                 subscriptionErr.reset();
@@ -740,9 +747,8 @@ mqtt::CmdResult MqttSubscriberFbImpl::unsubscribeFromTopic()
         const auto topic = getSubscribedTopic();
         if (!topic.empty())
         {
-            subscriber->setMessageArrivedCb(topic, nullptr);
-            mqtt::MqttAsyncClient::CmdResultWithToken unsubRes = subscriber->unsubscribe(topic);
-            if (unsubRes.success)
+            mqtt::MqttAsyncClient::CmdResultWithToken unsubRes = subscriber->removeSubscription(topic, this);
+            if (unsubRes.success && unsubRes.token != 0)
                 unsubRes = subscriber->waitForCompletion(unsubRes.token, MQTT_FB_UNSUBSCRIBE_TOUT);
 
             if (unsubRes.success)
