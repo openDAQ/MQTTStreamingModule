@@ -34,3 +34,4 @@
 - [#26](https://github.com/openDAQ/MQTTStreamingModule/pull/26) Wait for the SUBACK before publishing in the MQTT tests, fixing publisher tests that lost the first messages on a busy machine.
 - [#28](https://github.com/openDAQ/MQTTStreamingModule/pull/28) Let the openDAQ bundle stage the module in its own run, and tag the stagings by the identity of the module and core commits. Bump opendaq-cmake-utils to v1.1.4.
 - [#30](https://github.com/openDAQ/MQTTStreamingModule/pull/30) Add the `test_mqtt_client` integration tests, run against a Mosquitto broker that `tests/broker/start_test_broker.sh` and `tests/broker/start_test_broker.ps1` start for CI and developers. Bump opendaq-cmake-utils to v1.1.5.
+- [#42](https://github.com/openDAQ/MQTTStreamingModule/pull/42) Wait in the MQTT tests until the broker has processed a subscription. The helper only waited until the subscription was sent, so tests could still lose their first messages.
