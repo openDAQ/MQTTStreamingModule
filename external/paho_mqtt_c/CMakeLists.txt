@@ -2,7 +2,10 @@ opendaq_set_cmake_folder_context(TARGET_FOLDER_NAME)
 
 set(PAHO_HIGH_PERFORMANCE OFF CACHE BOOL "Enable PAHO High performance" FORCE)
 
-set(PAHO_WITH_SSL ${${REPO_OPTION_PREFIX}_ENABLE_SSL} CACHE BOOL "Enable SSL support" FORCE)
+# Never switched off here: another module that shares this Paho may need SSL.
+if(${REPO_OPTION_PREFIX}_ENABLE_SSL)
+    set(PAHO_WITH_SSL ON CACHE BOOL "Enable SSL support" FORCE)
+endif()
 
 set(PAHO_BUILD_STATIC ON CACHE BOOL "Build static paho library" FORCE)
 set(PAHO_BUILD_SHARED OFF CACHE BOOL "Build dynamic paho library" FORCE)
@@ -15,14 +18,12 @@ set(OPENDAQ_ALWAYS_FETCH_PAHO_MQTT_C ON CACHE BOOL "" FORCE)
 
 opendaq_dependency(
     NAME                paho_mqtt_c
-    REQUIRED_VERSION    1.3.15
+    REQUIRED_VERSION    1.3.17
     GIT_REPOSITORY      https://github.com/eclipse/paho.mqtt.c.git
-    GIT_REF             v1.3.15
+    GIT_REF             v1.3.17
 )
 
 if (paho_mqtt_c_FETCHED)
-    
-
     foreach(tgt
         paho-mqtt3a
         paho-mqtt3a-static
