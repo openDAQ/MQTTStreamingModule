@@ -13,6 +13,8 @@ public:
     bool connect(const std::string& url);
     bool connect(const std::string& url, const std::string& id);
     bool disconnect();
+    // Ends the connection of the client with this ID. The broker can also delete its session.
+    static bool interruptConnection(const std::string& url, const std::string& id, bool deleteSession);
     bool removeRetainedTopic(const std::string& topic);
     bool publishMsg(const std::string& topic, const std::string& data, bool retained = false);
     bool publishMsg(const mqtt::MqttMessage& msg);

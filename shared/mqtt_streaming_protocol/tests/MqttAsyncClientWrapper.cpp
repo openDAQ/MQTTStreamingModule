@@ -96,6 +96,14 @@ bool MqttAsyncClientWrapper::disconnect()
     return (status == std::future_status::ready && disconnectedFuture.get() == true);
 }
 
+bool MqttAsyncClientWrapper::interruptConnection(const std::string& url, const std::string& id, bool deleteSession)
+{
+    // The broker accepts only one client with the same ID.
+    MqttAsyncClientWrapper other;
+    other.instance = std::make_unique<mqtt::MqttAsyncClient>("", "", deleteSession);
+    return other.connect(url, id) && other.disconnect();
+}
+
 bool MqttAsyncClientWrapper::removeRetainedTopic(const std::string& topic)
 {
     return publishMsg(topic, "", true);

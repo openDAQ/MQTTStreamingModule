@@ -27,6 +27,7 @@ target_link_libraries(${TEST_LIB} PRIVATE ${MODULE_NAME}
 
 target_link_libraries(${TEST_APP} PRIVATE daq::opendaq_test_utils
                                           gtest
+                                          Boost::asio
                                           ${MODULE_NAME}
                                           ${TEST_LIB}
 )

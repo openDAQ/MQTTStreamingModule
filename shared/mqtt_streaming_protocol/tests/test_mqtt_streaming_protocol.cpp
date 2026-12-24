@@ -2,6 +2,8 @@
 #include "MqttAsyncClientWrapper.h"
 #include "mqtt_streaming_helper/timer.h"
 #include "mqtt_streaming_protocol/utils.h"
+#include <boost/asio.hpp>
+#include <condition_variable>
 #include <future>
 #include <testutils/testutils.h>
 #include <thread>
@@ -19,6 +21,73 @@ protected:
     std::string buildTopicName() {
         return std::string("test/topic/") + std::string(::testing::UnitTest::GetInstance()->current_test_info()->name());
     }
+};
+
+class MqttStreamingProtocolReconnectionTest : public MqttStreamingProtocolTest
+{
+protected:
+    using Messages = std::vector<std::string>;
+
+    const std::string topic = buildTopicName();
+
+    void SetUp() override
+    {
+        MqttStreamingProtocolTest::SetUp();
+        // The session of the last run can still have subscriptions.
+        ASSERT_TRUE(interruptConnection("127.0.0.1", clientId, true));
+        ASSERT_TRUE(connect("127.0.0.1", clientId));
+        instance->setMessageArrivedCb(
+            [this](const MqttAsyncClient&, MqttMessage& msg)
+            {
+                const auto lock = std::scoped_lock(receivedMtx);
+                received.push_back(msg.toString());
+                receivedCv.notify_one();
+            });
+    }
+
+    void TearDown() override
+    {
+        instance->setMessageArrivedCb(nullptr);
+        instance->setConnectedCb(nullptr);
+        instance->setConnectionLostCb(nullptr);
+    }
+
+    bool addSubscription(const std::string& topic)
+    {
+        return instance->addSubscription(topic, 1, this, [](const MqttAsyncClient&, MqttMessage&) {}).success;
+    }
+
+    bool loseConnection(bool deleteSession)
+    {
+        instance->setConnectionLostCb([this](std::string) { lostPromise.set_value(); });
+        instance->setConnectedCb([this](int, std::string) { reconnectedPromise.set_value(); });
+        return interruptConnection("127.0.0.1", clientId, deleteSession) &&
+               lostPromise.get_future().wait_for(milliseconds(successTimeout)) == std::future_status::ready;
+    }
+
+    bool waitForReconnection()
+    {
+        return reconnectedPromise.get_future().wait_for(seconds(10)) == std::future_status::ready;
+    }
+
+    // Returns all messages since the last call. The broker keeps their order.
+    Messages receiveUntil(const std::string& last)
+    {
+        auto lock = std::unique_lock(receivedMtx);
+        receivedCv.wait_for(lock, milliseconds(successTimeout), [&] { return !received.empty() && received.back() == last; });
+        return std::exchange(received, {});
+    }
+
+private:
+    std::promise<void> lostPromise;
+    std::promise<void> reconnectedPromise;
+    std::mutex receivedMtx;
+    std::condition_variable receivedCv;
+    Messages received;
+};
+
+class MqttStreamingProtocolReconnectionPTest : public MqttStreamingProtocolReconnectionTest, public ::testing::WithParamInterface<bool>
+{
 };
 
 using JsonTimestampParsingIntPTest = ::testing::TestWithParam<std::pair<uint64_t, uint64_t>>;
@@ -333,6 +402,85 @@ TEST_F(MqttStreamingProtocolTest, SharedSubscriptionRemoved)
     ASSERT_EQ(lastPromise.get_future().wait_for(milliseconds(successTimeout)), std::future_status::ready);
     instance->setMessageArrivedCb(nullptr);
     EXPECT_EQ(received, (std::vector<std::string>{"1", "3"}));
+}
+
+TEST_P(MqttStreamingProtocolReconnectionPTest, TopicsChangedWithoutConnection)
+{
+    const bool deleteSession = GetParam();
+    const std::string removedTopic = topic + "/removed";
+    const std::string addedTopic = topic + "/added";
+    ASSERT_TRUE(addSubscription(topic));
+    ASSERT_TRUE(addSubscription(removedTopic));
+
+    ASSERT_TRUE(loseConnection(deleteSession));
+    EXPECT_TRUE(instance->removeSubscription(removedTopic, this).success);
+    EXPECT_TRUE(addSubscription(addedTopic));
+    ASSERT_TRUE(waitForReconnection());
+
+    ASSERT_TRUE(publishMsg(removedTopic, "1"));
+    ASSERT_TRUE(publishMsg(topic, "2"));
+    ASSERT_TRUE(publishMsg(addedTopic, "3"));
+    EXPECT_EQ(receiveUntil("3"), (Messages{"2", "3"}));
+}
+
+INSTANTIATE_TEST_SUITE_P(DeletedSession, MqttStreamingProtocolReconnectionPTest, ::testing::Bool());
+
+TEST_F(MqttStreamingProtocolReconnectionTest, RetainedMessageNotRepeated)
+{
+    ASSERT_TRUE(publishMsg(topic, "1", true));
+    ASSERT_TRUE(addSubscription(topic));
+    EXPECT_EQ(receiveUntil("1"), Messages{"1"});
+
+    // The broker keeps the session. Another subscription would bring the retained message again.
+    ASSERT_TRUE(loseConnection(false));
+    ASSERT_TRUE(waitForReconnection());
+    ASSERT_TRUE(publishMsg(topic, "2"));
+    EXPECT_EQ(receiveUntil("2"), Messages{"2"});
+    EXPECT_TRUE(removeRetainedTopic(topic));
+}
+
+TEST_F(MqttStreamingProtocolTest, UnansweredSubscriptionRepeated)
+{
+    namespace asio = boost::asio;
+    using asio::ip::tcp;
+
+    const std::string topic = buildTopicName();
+    asio::io_context context;
+    tcp::acceptor broker(context, tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+
+    // Accepts a connection and closes it after the subscription without an answer.
+    const auto receiveSubscription = [&](char sessionPresent)
+    {
+        const char connack[]{0x20, 2, sessionPresent, 0};
+        tcp::socket socket(context);
+        std::string received;
+        bool subscribed = false;
+        broker.async_accept(
+            socket,
+            [&](const boost::system::error_code&)
+            {
+                // The ID is the last field of the CONNECT packet.
+                asio::async_read_until(socket,
+                                       asio::dynamic_buffer(received),
+                                       clientId,
+                                       [&](const boost::system::error_code&, size_t)
+                                       {
+                                           asio::write(socket, asio::buffer(connack));
+                                           asio::async_read_until(socket,
+                                                                  asio::dynamic_buffer(received),
+                                                                  topic,
+                                                                  [&](const boost::system::error_code& error, size_t) { subscribed = !error; });
+                                       });
+            });
+        context.restart();
+        context.run_for(seconds(10));
+        return subscribed;
+    };
+
+    ASSERT_TRUE(createConnection("127.0.0.1:" + std::to_string(broker.local_endpoint().port()), clientId));
+    ASSERT_TRUE(instance->addSubscription(topic, 1, this, [](const MqttAsyncClient&, MqttMessage&) {}).success);
+    ASSERT_TRUE(receiveSubscription(0));
+    EXPECT_TRUE(receiveSubscription(1));
 }
 
 TEST_F(MqttStreamingProtocolTest, PublishingWithoutConnection)
