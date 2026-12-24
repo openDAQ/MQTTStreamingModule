@@ -1,6 +1,7 @@
 #include "mqtt_streaming_protocol/MqttAsyncClient.h"
 #include <algorithm>
 #include <future>
+#include <utility>
 
 namespace mqtt
 {
@@ -77,6 +78,12 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::connect()
     }
 
     rc = MQTTAsync_setConnected(client, this, &MqttAsyncClient::onConnected);
+    if (rc != MQTTASYNC_SUCCESS)
+    {
+        return CmdResultWithToken(false, MQTTAsync_strerror(rc));
+    }
+
+    rc = MQTTAsync_setUpdateConnectOptions(client, this, &MqttAsyncClient::onUpdateConnectOptions);
     if (rc != MQTTASYNC_SUCCESS)
     {
         return CmdResultWithToken(false, MQTTAsync_strerror(rc));
@@ -255,13 +262,10 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::addSubscription(const std::
     auto subscriptionLock = std::scoped_lock(subscriptionMtx);
     {
         auto lock = getCbLock();
-        auto& owners = subscriptions[topic];
-        owners[owner] = {qos, std::move(cb)};
-        for (const auto& entry : owners)
-            qos = std::max(qos, entry.second.qos);
+        subscriptions[topic][owner] = {qos, std::move(cb)};
     }
     // Subscribing to a subscribed topic makes the broker send the retained message again. The new owner needs it.
-    return subscribe(topic, qos);
+    return updateSubscription(topic);
 }
 
 MqttAsyncClient::CmdResultWithToken MqttAsyncClient::removeSubscription(const std::string& topic, const void* owner)
@@ -275,7 +279,52 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::removeSubscription(const st
             return CmdResultWithToken(true);
         subscriptions.erase(topic);
     }
-    return unsubscribe(topic);
+    return updateSubscription(topic);
+}
+
+MqttAsyncClient::CmdResultWithToken MqttAsyncClient::updateSubscription(const std::string& topic)
+{
+    bool hasOwners = false;
+    int qos = -1;
+    {
+        auto lock = getCbLock();
+        if (const auto it = subscriptions.find(topic); it != subscriptions.end())
+        {
+            hasOwners = true;
+            for (const auto& entry : it->second)
+                qos = std::max(qos, entry.second.qos);
+        }
+        unconfirmedTopics[topic] = 0;
+        confirmedToken = 0;
+    }
+
+    MQTTAsync_responseOptions opts = MQTTAsync_responseOptions_initializer;
+    opts.onSuccess = &MqttAsyncClient::onSubscriptionConfirmed;
+    opts.context = this;
+    const int rc = hasOwners ? MQTTAsync_subscribe(client, topic.c_str(), qos, &opts) : MQTTAsync_unsubscribe(client, topic.c_str(), &opts);
+    if (rc == MQTTASYNC_SUCCESS)
+    {
+        auto lock = getCbLock();
+        // The answer of the broker can be faster than this thread.
+        if (confirmedToken == opts.token)
+            unconfirmedTopics.erase(topic);
+        else
+            unconfirmedTopics[topic] = opts.token;
+    }
+    return CmdResultWithToken(rc == MQTTASYNC_SUCCESS || rc == MQTTASYNC_DISCONNECTED, MQTTAsync_strerror(rc), opts.token);
+}
+
+void MqttAsyncClient::restoreSubscriptions()
+{
+    // The broker sends the retained message again with every subscription, so a kept session only gets the missing changes.
+    if (!std::exchange(sessionPresent, false))
+    {
+        for (const auto& entry : subscriptions)
+            unconfirmedTopics[entry.first] = 0;
+    }
+    const auto topics = unconfirmedTopics;
+    for (const auto& entry : topics)
+        updateSubscription(entry.first);
 }
 
 void MqttAsyncClient::setServerURL(std::string serverUrl)
@@ -314,7 +363,10 @@ void MqttAsyncClient::onConnected(void* context, char* /*cause*/)
     {
         auto clienttInst = (MqttAsyncClient*)context;
         clienttInst->pendingConnect = false;
+        clienttInst->renewConnectCbs = true;
         auto lock = clienttInst->getCbLock();
+        // `subscriptionMtx` would cause a deadlock here. Paho's lock stops the commands of other threads until the callback ends.
+        clienttInst->restoreSubscriptions();
         if (clienttInst->onConnectedCb)
             clienttInst->onConnectedCb(MQTTASYNC_SUCCESS, "");
     }
@@ -390,13 +442,14 @@ void MqttAsyncClient::onSendFailure(void* context, MQTTAsync_failureData* data)
     }
 }
 
-void MqttAsyncClient::onConnectSuccess(void* context, MQTTAsync_successData* /*data*/)
+void MqttAsyncClient::onConnectSuccess(void* context, MQTTAsync_successData* data)
 {
     // TODO : check when this is called
     if (context != nullptr)
     {
         auto clienttInst = (MqttAsyncClient*)context;
         clienttInst->pendingConnect = false;
+        clienttInst->sessionPresent = data->alt.connect.sessionPresent != 0;
     }
 }
 
@@ -406,6 +459,7 @@ void MqttAsyncClient::onConnectFailure(void* context, MQTTAsync_failureData* dat
     {
         auto clienttInst = (MqttAsyncClient*)context;
         clienttInst->pendingConnect = false;
+        clienttInst->renewConnectCbs = true;
         auto lock = clienttInst->getCbLock();
         if (clienttInst->onConnectedCb)
         {
@@ -414,6 +468,21 @@ void MqttAsyncClient::onConnectFailure(void* context, MQTTAsync_failureData* dat
             clienttInst->onConnectedCb(code, message);
         }
     }
+}
+
+int MqttAsyncClient::onUpdateConnectOptions(void* context, MQTTAsync_connectData* /*data*/)
+{
+    auto clienttInst = (MqttAsyncClient*)context;
+    if (clienttInst->renewConnectCbs)
+    {
+        // Only `onSuccess` tells if the broker has kept the session, but Paho calls it once per `MQTTAsync_connect`.
+        // With `onFailure`, the first failed attempt would remove both.
+        clienttInst->renewConnectCbs = false;
+        MQTTAsync_connectOptions options = clienttInst->connOpts;
+        options.onFailure = nullptr;
+        MQTTAsync_connect(clienttInst->client, &options);
+    }
+    return 0;
 }
 
 void MqttAsyncClient::onDisconnectSuccess(void* context, MQTTAsync_successData* /*data*/)
@@ -472,6 +541,17 @@ void MqttAsyncClient::onUnsubscribeFailure(void* context, MQTTAsync_failureData*
         if (clienttInst->onUnsubscribeCb)
             clienttInst->onUnsubscribeCb(response->token, false);
     }
+}
+
+void MqttAsyncClient::onSubscriptionConfirmed(void* context, MQTTAsync_successData* response)
+{
+    auto clienttInst = (MqttAsyncClient*)context;
+    auto lock = clienttInst->getCbLock();
+    clienttInst->confirmedToken = response->token;
+    auto& topics = clienttInst->unconfirmedTopics;
+    const auto it = std::find_if(topics.begin(), topics.end(), [response](const auto& entry) { return entry.second == response->token; });
+    if (it != topics.end())
+        topics.erase(it);
 }
 
 void MqttAsyncClient::setConnectedCb(std::function<void(int, std::string)> cb)

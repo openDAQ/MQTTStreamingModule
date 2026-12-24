@@ -747,9 +747,10 @@ mqtt::CmdResult MqttSubscriberFbImpl::unsubscribeFromTopic()
         const auto topic = getSubscribedTopic();
         if (!topic.empty())
         {
-            mqtt::MqttAsyncClient::CmdResultWithToken unsubRes = subscriber->removeSubscription(topic, this);
+            const auto unsubRes = subscriber->removeSubscription(topic, this);
+            // The client repeats the command if the connection breaks.
             if (unsubRes.success && unsubRes.token != 0)
-                unsubRes = subscriber->waitForCompletion(unsubRes.token, MQTT_FB_UNSUBSCRIBE_TOUT);
+                subscriber->waitForCompletion(unsubRes.token, MQTT_FB_UNSUBSCRIBE_TOUT);
 
             if (unsubRes.success)
             {

@@ -173,11 +173,11 @@ protected:
         return {fb, reader};
     }
 
-    // Returns the received messages up to `last`. Gives up after 2 s without it.
-    static Messages readUntil(const daq::PacketReaderPtr& reader, const std::string& last)
+    // Returns the received messages up to `last`. Gives up after the timeout.
+    static Messages readUntil(const daq::PacketReaderPtr& reader, const std::string& last, int timeoutMs = 2000)
     {
         Messages messages;
-        helper::utils::Timer timer(2000);
+        helper::utils::Timer timer(timeoutMs);
         while ((messages.empty() || messages.back() != last) && !timer.expired())
         {
             const auto packet = reader.read();
@@ -187,6 +187,23 @@ protected:
                 messages.emplace_back(static_cast<const char*>(dataPacket.getData()), dataPacket.getDataSize());
         }
         return messages;
+    }
+};
+
+class MqttSubscriberFbReconnectionTest : public MqttSubscriberFbSharedTopicTest
+{
+protected:
+    static constexpr int reconnectionTimeoutMs = 10000;
+
+    bool loseConnection(bool deleteSession)
+    {
+        if (!MqttAsyncClientWrapper::interruptConnection("127.0.0.1", mqttDevice.getGlobalId(), deleteSession))
+            return false;
+        const auto getStatus = [this] { return mqttDevice.getConnectionStatusContainer().getStatus("ConfigurationStatus").getValue(); };
+        helper::utils::Timer timer(2000);
+        while (getStatus() != "Reconnecting" && !timer.expired())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return getStatus() == "Reconnecting";
     }
 };
 
@@ -884,6 +901,30 @@ TEST_F(MqttSubscriberFbSharedTopicTest, FbChangesTopic)
     ASSERT_TRUE(publisher.publishMsg(topic, "3"));
     EXPECT_EQ(readUntil(fb0.reader, "3"), (Messages{topic, "3"}));
     EXPECT_EQ(readUntil(fb1.reader, "3"), Messages{"3"});
+}
+
+TEST_F(MqttSubscriberFbReconnectionTest, SessionDeleted)
+{
+    const auto fb = addFb();
+    ASSERT_TRUE(loseConnection(true));
+
+    // The new subscription brings the retained message again.
+    EXPECT_EQ(readUntil(fb.reader, topic, reconnectionTimeoutMs), Messages{topic});
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    EXPECT_EQ(readUntil(fb.reader, "1"), Messages{"1"});
+}
+
+TEST_F(MqttSubscriberFbReconnectionTest, TopicChangedWithoutConnection)
+{
+    const auto fb = addFb();
+    ASSERT_TRUE(loseConnection(false));
+
+    fb.fb.setPropertyValue(PROPERTY_NAME_SUB_TOPIC, otherTopic);
+    EXPECT_EQ(fb.fb.getStatusContainer().getStatusMessage("ComponentStatus"), "Waiting for data for the topic: " + otherTopic);
+    EXPECT_EQ(readUntil(fb.reader, otherTopic, reconnectionTimeoutMs), Messages{otherTopic});
+    ASSERT_TRUE(publisher.publishMsg(topic, "1"));
+    ASSERT_TRUE(publisher.publishMsg(otherTopic, "2"));
+    EXPECT_EQ(readUntil(fb.reader, "2"), Messages{"2"});
 }
 
 TEST_F(MqttSubscriberFbTest, CheckRawFbFullDataTransfer)

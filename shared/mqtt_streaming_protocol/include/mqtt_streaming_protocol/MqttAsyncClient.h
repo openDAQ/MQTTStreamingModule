@@ -76,8 +76,9 @@ public:
     CmdResultWithToken unsubscribe(std::string topic);
     CmdResultWithToken unsubscribe(const std::vector<std::string>& topics);
     // Owners of the same topic share one subscription at the broker. It has their highest QoS and ends with the last owner.
+    // The broker gets changes without a connection as soon as the client is connected.
     CmdResultWithToken addSubscription(const std::string& topic, int qos, const void* owner, std::function<MsgArrivedCb_type> cb);
-    // The token is 0 for a topic with other owners.
+    // The token is 0 for a topic with other owners and without a connection.
     CmdResultWithToken removeSubscription(const std::string& topic, const void* owner);
     CmdResultWithToken waitForCompletion(int token, unsigned long toutMs);
 
@@ -142,8 +143,17 @@ private:
     std::function<MsgArrivedCb_type> onMsgArrivedCmnCb;
     std::unordered_map<std::string, std::function<MsgArrivedCb_type>> onMsgArrivedCbs;
     std::unordered_map<std::string, std::unordered_map<const void*, Subscription>> subscriptions;
+    // Topics without an answer of the broker and the token of their last command. It is 0 as long as the command isn't sent.
+    std::unordered_map<std::string, int> unconfirmedTopics;
+    int confirmedToken = 0;
+
+    // Only used in the callbacks of Paho
+    bool sessionPresent = false;
+    bool renewConnectCbs = false;
 
     std::scoped_lock<std::recursive_mutex> getCbLock();
+    CmdResultWithToken updateSubscription(const std::string& topic);
+    void restoreSubscriptions();
 
     static void onDeliveryCompleted(void *context, MQTTAsync_token token);
     static void onConnected(void *context, char *cause);
@@ -156,11 +166,13 @@ private:
     static void onSendFailure(void *context, MQTTAsync_failureData *data);
     static void onConnectSuccess(void *context, MQTTAsync_successData *data);
     static void onConnectFailure(void *context, MQTTAsync_failureData *data);
+    static int onUpdateConnectOptions(void *context, MQTTAsync_connectData *data);
     static void onDisconnectSuccess(void *context, MQTTAsync_successData *data);
     static void onDisconnectFailure(void *context, MQTTAsync_failureData *data);
     static void onSubscribeSuccess(void *context, MQTTAsync_successData *response);
     static void onSubscribeFailure(void *context, MQTTAsync_failureData *response);
     static void onUnsubscribeSuccess(void *context, MQTTAsync_successData *response);
     static void onUnsubscribeFailure(void *context, MQTTAsync_failureData *response);
+    static void onSubscriptionConfirmed(void *context, MQTTAsync_successData *response);
 };
 } // namespace mqtt
