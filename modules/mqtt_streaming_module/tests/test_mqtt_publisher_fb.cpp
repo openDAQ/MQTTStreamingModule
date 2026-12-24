@@ -537,7 +537,8 @@ public:
     template <typename T>
     bool transfer(const std::string& topic,
                   SignalHelper<T>& helper,
-                  const std::vector<std::pair<T, uint64_t>>& data)
+                  const std::vector<std::pair<T, uint64_t>>& data,
+                  size_t packSize = 3)
     {
         constexpr uint32_t DELAY_BETWEEN_PACKS= 20;
         constexpr uint32_t BASE_TIMEOUT = 5000;
@@ -550,7 +551,7 @@ public:
         bool ok = subscriber->subscribe(topic, 2);
         if (!ok)
             return false;
-        auto future = helper.send(data, DELAY_BETWEEN_PACKS);
+        auto future = helper.send(data, DELAY_BETWEEN_PACKS, packSize);
         auto status = receivedFuture.wait_for(receiveTimer.remain());
         future.wait();
         subscriber = nullptr;
@@ -1465,6 +1466,25 @@ TEST_P(MqttPublisherFbPTest, TransferRaw)
                                               daqInstance.getContext().getTypeManager()));
         },
         param);
+}
+
+TEST_F(MqttPublisherFbTest, TransferRawBurst)
+{
+    constexpr size_t sampleCnt = 500;
+    SignalHelper<int64_t> help{};
+    StartUp();
+    ASSERT_NO_THROW(CreateRawPublisherFB());
+
+    fb.getInputPorts()[0].connect(help.signal0);
+
+    ASSERT_TRUE(CreateSubscriber());
+
+    const auto data = help.generateTestData(sampleCnt);
+    ASSERT_TRUE(transfer(help.signal0.getGlobalId().toStdString(), help, data, sampleCnt));
+    ASSERT_EQ(fb.getStatusContainer().getStatus(MQTT_PUB_FB_PUB_STATUS_NAME),
+              EnumerationWithIntValue(MQTT_PUB_FB_PUB_STATUS_TYPE,
+                                      static_cast<Int>(MqttPublisherFbImpl::PublishingStatus::Ok),
+                                      daqInstance.getContext().getTypeManager()));
 }
 
 TEST_F(MqttPublisherFbTest, TransferRawString)

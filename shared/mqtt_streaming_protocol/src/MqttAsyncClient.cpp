@@ -1,5 +1,6 @@
 #include "mqtt_streaming_protocol/MqttAsyncClient.h"
 #include <future>
+#include <thread>
 
 namespace mqtt
 {
@@ -41,7 +42,7 @@ MqttAsyncClient::~MqttAsyncClient()
 {
     if (client != nullptr)
     {
-        MQTTAsync_destroy(&client);
+        destroyClient();
     }
 }
 
@@ -49,7 +50,7 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::connect()
 {
     if (client != nullptr)
     {
-        MQTTAsync_destroy(&client);
+        destroyClient();
     }
 
     if (serverUrl.empty() || clientId.empty())
@@ -106,6 +107,11 @@ bool MqttAsyncClient::syncDisconnect(int timeoutMs)
     if (client == nullptr)
         return true;
 
+    // The broker passes on messages with QoS 2 only after the whole exchange. The connection has to stay open until then.
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (hasUnfinishedQos2() && isConnected() == MqttConnectionStatus::connected && std::chrono::steady_clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
     if (isConnected() != MqttConnectionStatus::not_connected)
     {
         std::atomic<bool> done{false};
@@ -131,7 +137,7 @@ bool MqttAsyncClient::syncDisconnect(int timeoutMs)
     }
     if (isConnected() == MqttConnectionStatus::not_connected)
     {
-        MQTTAsync_destroy(&client);
+        destroyClient();
         return true;
     }
     else
@@ -151,6 +157,17 @@ MqttConnectionStatus MqttAsyncClient::isConnected() const
 std::scoped_lock<std::recursive_mutex> MqttAsyncClient::getCbLock()
 {
     return std::scoped_lock(cbMtx);
+}
+
+void MqttAsyncClient::destroyClient()
+{
+    // Paho reports all unfinished messages as failed. Without free places no waiting message is sent for them.
+    unfinishedQos2 += MAX_UNFINISHED_QOS2;
+    MQTTAsync_destroy(&client);
+
+    auto lock = std::scoped_lock(waitingQos2Mtx);
+    waitingQos2.clear();
+    unfinishedQos2 = 0;
 }
 
 void MqttAsyncClient::setUsernamePasswrod(std::string username, std::string password)
@@ -180,17 +197,80 @@ MqttAsyncClient::CmdResultWithToken MqttAsyncClient::publish(const std::string& 
         return CmdResultWithToken(false, "QoS is wrong");
     }
 
+    if (qos == 2)
+    {
+        auto lock = std::scoped_lock(waitingQos2Mtx);
+        if (unfinishedQos2 >= MAX_UNFINISHED_QOS2 || !waitingQos2.empty())
+        {
+            if (waitingQos2.size() >= static_cast<size_t>(createOpts.maxBufferedMessages))
+                return CmdResultWithToken(false, MQTTAsync_strerror(MQTTASYNC_MAX_BUFFERED_MESSAGES));
+            const auto bytes = static_cast<const uint8_t*>(data);
+            waitingQos2.emplace_back(topic, std::vector<uint8_t>(bytes, bytes + dataLen), qos, retained);
+            return CmdResultWithToken(true);
+        }
+        ++unfinishedQos2;
+    }
+
+    int token = 0;
+    const int rc = send(topic, data, dataLen, qos, retained, token);
+    if (qos == 2 && rc != MQTTASYNC_SUCCESS)
+    {
+        --unfinishedQos2;
+        sendWaitingQos2();
+    }
+    return CmdResultWithToken(rc == MQTTASYNC_SUCCESS, MQTTAsync_strerror(rc), token);
+}
+
+int MqttAsyncClient::send(const std::string& topic, const void* data, size_t dataLen, int qos, bool retained, int& token)
+{
     MQTTAsync_responseOptions opts = MQTTAsync_responseOptions_initializer;
     MQTTAsync_message pubmsg = MQTTAsync_message_initializer;
-    opts.onSuccess = (MQTTAsync_onSuccess*)&MqttAsyncClient::onSendSuccess;
-    opts.onFailure = (MQTTAsync_onFailure*)&MqttAsyncClient::onSendFailure;
+    opts.onSuccess = (qos == 2) ? &MqttAsyncClient::onQos2SendSuccess : &MqttAsyncClient::onSendSuccess;
+    opts.onFailure = (qos == 2) ? &MqttAsyncClient::onQos2SendFailure : &MqttAsyncClient::onSendFailure;
     opts.context = this;
-    pubmsg.payload = data;
+    pubmsg.payload = const_cast<void*>(data);
     pubmsg.payloadlen = (int)dataLen;
     pubmsg.qos = qos;
     pubmsg.retained = retained ? 1 : 0;
-    int rc = MQTTAsync_sendMessage(client, topic.c_str(), &pubmsg, &opts);
-    return CmdResultWithToken(rc == MQTTASYNC_SUCCESS, MQTTAsync_strerror(rc), opts.token);
+    const int rc = MQTTAsync_sendMessage(client, topic.c_str(), &pubmsg, &opts);
+    token = opts.token;
+    return rc;
+}
+
+bool MqttAsyncClient::hasUnfinishedQos2()
+{
+    auto lock = std::scoped_lock(waitingQos2Mtx);
+    return unfinishedQos2 > 0 || !waitingQos2.empty();
+}
+
+void MqttAsyncClient::sendWaitingQos2()
+{
+    // Only one thread sends at a time to keep the order. It looks for free places once more for every call of another thread.
+    if (sendWaitingQos2Calls++ > 0)
+        return;
+
+    do
+    {
+        auto lock = std::unique_lock(waitingQos2Mtx);
+        while (!waitingQos2.empty() && unfinishedQos2 < MAX_UNFINISHED_QOS2)
+        {
+            const auto& message = waitingQos2.front();
+            ++unfinishedQos2;
+            // Paho's lock is held in callbacks. Waiting for it with this lock held would cause a deadlock.
+            lock.unlock();
+            int token = 0;
+            const int rc = send(
+                message.getTopic(), message.getData().data(), message.getData().size(), message.getQos(), message.getRetained(), token);
+            lock.lock();
+
+            if (rc != MQTTASYNC_SUCCESS)
+                --unfinishedQos2;
+            // Other errors end with the reconnection or with the next sent message. Both cause a new call.
+            if (rc != MQTTASYNC_SUCCESS && rc != MQTTASYNC_BAD_UTF8_STRING)
+                break;
+            waitingQos2.pop_front();
+        }
+    } while (--sendWaitingQos2Calls > 0);
 }
 
 MqttAsyncClient::CmdResultWithToken MqttAsyncClient::subscribe(std::string topic, int qos)
@@ -282,6 +362,7 @@ void MqttAsyncClient::onConnected(void* context, char* /*cause*/)
     {
         auto clienttInst = (MqttAsyncClient*)context;
         clienttInst->pendingConnect = false;
+        clienttInst->sendWaitingQos2();
         auto lock = clienttInst->getCbLock();
         if (clienttInst->onConnectedCb)
             clienttInst->onConnectedCb(MQTTASYNC_SUCCESS, "");
@@ -335,6 +416,7 @@ void MqttAsyncClient::onSendSuccess(void* context, MQTTAsync_successData* data)
     if (context != nullptr && data != nullptr)
     {
         auto clienttInst = (MqttAsyncClient*)context;
+        clienttInst->sendWaitingQos2();
         auto lock = clienttInst->getCbLock();
         if (clienttInst->onSentCb)
             clienttInst->onSentCb(data->token, true);
@@ -346,10 +428,23 @@ void MqttAsyncClient::onSendFailure(void* context, MQTTAsync_failureData* data)
     if (context != nullptr && data != nullptr)
     {
         auto clienttInst = (MqttAsyncClient*)context;
+        clienttInst->sendWaitingQos2();
         auto lock = clienttInst->getCbLock();
         if (clienttInst->onSentCb)
             clienttInst->onSentCb(data->token, false);
     }
+}
+
+void MqttAsyncClient::onQos2SendSuccess(void* context, MQTTAsync_successData* data)
+{
+    --((MqttAsyncClient*)context)->unfinishedQos2;
+    onSendSuccess(context, data);
+}
+
+void MqttAsyncClient::onQos2SendFailure(void* context, MQTTAsync_failureData* data)
+{
+    --((MqttAsyncClient*)context)->unfinishedQos2;
+    onSendFailure(context, data);
 }
 
 void MqttAsyncClient::onConnectSuccess(void* context, MQTTAsync_successData* /*data*/)
