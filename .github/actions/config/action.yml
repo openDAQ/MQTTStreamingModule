@@ -1,13 +1,18 @@
 name: Config
 description: >-
-  What cmake.yml of openDAQ-CI builds the stagings of MQTTStreamingModule by: the commits, the matrix, the presets, and
-  the core stagings each job is built against. A step of stage.yml here, and of the config job of whoever
+  What cmake.yml of openDAQ-CI builds MQTTStreamingModule by, for its stagings or its ci: the commits, the matrix, the presets, and
+  the core stagings each job is built against. A step of stage.yml and ci-downstream.yml here, and of the config job of whoever
   builds this layer in a run of its own (the bundle).
 
 inputs:
+  role:
+    description: >-
+      What the commit is built for, e.g.
+      "stage"    // the stagings, no tests; "ci": built and tested by the project's ci presets, nothing packed
+    default: stage
   ref:
     description: >-
-      The commit to stage: a sha, branch or tag, e.g.
+      The commit to build: a sha, branch or tag, e.g.
       "main"    // empty: the run's commit in this repository's own run, the head of the default branch elsewhere
     default: ''
   opendaq-ref:
@@ -32,16 +37,16 @@ outputs:
         "presets-artifact": "mqtt-module-cmake-presets",
         "staging-pull": [{"match-jobs": ["<job>"],              // the core stagings the jobs consume, artifacts
                           "artifact": "opendaq-staging-<job>",  // of the run: the input of staging-pull.yml
-                          "packages": […]}]
+                          "packages": […]}]           // ci: [], the core is built from its sources
       }
     value: >-
       {
-        "repository": ${{ toJSON(steps.matrix.outputs.repository) }},
-        "ref": ${{ toJSON(steps.matrix.outputs.ref) }},
+        "repository": ${{ toJSON(steps.stage.outputs.repository || steps.ci.outputs.repository) }},
+        "ref": ${{ toJSON(steps.stage.outputs.ref || steps.ci.outputs.ref) }},
         "opendaq-ref": ${{ toJSON(steps.core.outputs.opendaq-ref) }},
-        "matrix": ${{ steps.matrix.outputs.matrix }},
-        "presets-artifact": ${{ toJSON(steps.matrix.outputs.presets-artifact) }},
-        "staging-pull": ${{ steps.jobs.outputs.staging-pull }}
+        "matrix": ${{ steps.stage.outputs.matrix || steps.ci.outputs.matrix }},
+        "presets-artifact": ${{ toJSON(steps.stage.outputs.presets-artifact || steps.ci.outputs.presets-artifact) }},
+        "staging-pull": ${{ steps.jobs.outputs.staging-pull || '[]' }}
       }
 
 runs:
@@ -85,6 +90,7 @@ runs:
     # the jobs, by the triplet of the core staging each is built against: what to pull, and where it goes
     - name: List jobs
       id: jobs
+      if: inputs.role == 'stage'
       shell: python3 {0}
       env:
         JOBS: >-
@@ -121,7 +127,8 @@ runs:
             out.write(f"staging-pull={json.dumps(staging_pull)}\n")
             out.write(f"packages={json.dumps(packages)}\n")
 
-    - id: matrix
+    - id: stage
+      if: inputs.role == 'stage'
       uses: openDAQ/openDAQ-CI/.github/actions/matrix@reusable/split-matrix-cmake
       with:
         repository: openDAQ/MQTTStreamingModule
@@ -156,5 +163,56 @@ runs:
             {
               "match-jobs": ["*"],
               "stagings": [{"name": "mqtt"}]
+            }
+          ]
+
+    # artifacts keep the default names, test-results-<job>
+    - id: ci
+      if: inputs.role == 'ci'
+      uses: openDAQ/openDAQ-CI/.github/actions/matrix@reusable/split-matrix-cmake
+      with:
+        repository: openDAQ/MQTTStreamingModule
+        ref: ${{ inputs.ref }}
+        include-jobs: >
+          [
+              "windows-2022-x86-msvs-v143-release",
+              "windows-2022-x86_64-msvs-v143-debug",
+              "ubuntu-20.04-x86-ninja-gcc-7-release",
+              "ubuntu-20.04-x86_64-ninja-clang-9-release",
+              "ubuntu-24.04-x86_64-ninja-gcc-14-debug",
+              "ubuntu-24.04-x86_64-ninja-gcc-14-release",
+              "ubuntu-24.04-x86_64-ninja-clang-18-release",
+              "macos-26-x86_64-ninja-appleclang-17-release",
+              "macos-26-x86_64-ninja-appleclang-17-debug",
+              "macos-26-armv8-ninja-appleclang-21-release"
+          ]
+        exclude-jobs: ${{ inputs.exclude-jobs }}
+        packages: >
+          [
+            {
+              "match-jobs": ["ubuntu-*"],
+              "apt-install": ["mosquitto"],
+              "run": "bash tests/broker/start_test_broker.sh --stop-running"
+            },
+            {
+              "match-jobs": ["windows-*"],
+              "run": "$ErrorActionPreference='Stop'; Invoke-WebRequest -Uri 'https://mosquitto.org/files/binary/win64/mosquitto-2.0.18-install-windows-x64.exe' -OutFile mosq.exe; Start-Process -FilePath ./mosq.exe -ArgumentList '/S' -Wait; ./tests/broker/start_test_broker.ps1 -StopRunning"
+            },
+            {
+              "match-jobs": ["macos-*-armv8-*"],
+              "brew-install": ["mosquitto"],
+              "run": "bash tests/broker/start_test_broker.sh --stop-running"
+            },
+            {
+              "match-jobs": ["macos-*-x86_64-*"],
+              "run": "curl -fsSLO https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg && sudo installer -pkg MacPorts-2.12.7-26-Tahoe.pkg -target / && sudo /opt/local/bin/port -N install mosquitto && bash tests/broker/start_test_broker.sh --stop-running"
+            }
+          ]
+        cmake-presets: >
+          [
+            {
+              "match-jobs": ["*"],
+              "configure-preset": "module",
+              "test-preset": "module-test"
             }
           ]
